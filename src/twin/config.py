@@ -52,6 +52,7 @@ class LLMConfig:
     # subscription through the Codex login, DeepSeek as fallback).
     focus_backend: str = "deepseek"
     focus_model: str = ""         # codex_http model; empty = llm.model or gpt-5.6-luna
+    writer_backend: str = ""      # the words that go out: "deepseek", or "" = same as focus_backend
 
     @property
     def selected_model(self) -> str:

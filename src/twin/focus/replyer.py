@@ -264,16 +264,17 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
     if examples_block:
         system += "\n\n" + examples_block
     vision: dict = {}
-    if images and hasattr(loop.llm, "complete_with_images"):
+    llm = getattr(loop, "writer", None) or loop.llm
+    if images and hasattr(llm, "complete_with_images"):
         vision = {"attachments": [label for label, _ in images]}
         try:
-            raw = await loop.llm.complete_with_images(system, text, list(images))
+            raw = await llm.complete_with_images(system, text, list(images))
         except (LLMError, OSError, TimeoutError, ValueError) as error:
             log.warning("replyer native vision failed: %s", error)
             vision = {"error": type(error).__name__}
-            raw = await loop.llm.complete(system, text)
+            raw = await llm.complete(system, text)
     else:
-        raw = await loop.llm.complete(system, text)
+        raw = await llm.complete(system, text)
     return raw, {"system": system, "prompt": text, "raw": raw, "examples": len(examples), "cat_mode": cat,
                  "speech": speech, "act": act, "vision": vision,
-                 "usage": getattr(loop.llm, "last_usage", {})}
+                 "usage": getattr(llm, "last_usage", {}), "writer": getattr(llm, "last_used", "") or getattr(llm, "name", "")}

@@ -65,6 +65,18 @@ def _flash(cfg, fallback):
     return deepseek or fallback
 
 
+def _writer(cfg, mind):
+    """What writes the words that go out. "deepseek" keeps the voice on deepseek-flash even
+    when thinking runs on the subscription; "" (or no key) = the same model as thinking."""
+    if getattr(cfg.llm, "writer_backend", "") == "deepseek" and cfg.secret("DEEPSEEK_API_KEY"):
+        from ..llm import _backend
+        deepseek = _backend(cfg, "deepseek", cfg.llm.deepseek_model or "deepseek-flash", "none")
+        from ..llm.fallback import FallbackLLM
+        inner = getattr(mind, "llm", mind)          # unwrap the meter
+        return FallbackLLM([deepseek, inner]) if inner is not None else deepseek
+    return getattr(mind, "llm", mind)
+
+
 class FocusLoop:
     def __init__(self, hub):
         self.hub = hub
@@ -74,6 +86,8 @@ class FocusLoop:
         from ..llm.usage import MeteredLLM
         if not isinstance(self.llm, MeteredLLM):
             self.llm = MeteredLLM(self.llm, self.store, kind="focus")
+        # The mouth can be a different model from the mind: [llm] writer_backend.
+        self.writer = MeteredLLM(_writer(self.cfg, self.llm), self.store, kind="writer")
         self.ids = ChatIds(self.store)
         self.mind = MindContext(self.store, self.ids)
         from .memory import Memory

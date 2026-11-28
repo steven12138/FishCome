@@ -18,6 +18,7 @@
 
 - **`llm/codex_http.py`**：读取 `~/.codex/auth.json`（Codex CLI 的登录），直接 HTTP 调 `chatgpt.com/backend-api/codex/responses`，做法参考 opencode-openai-codex-auth 和 ChatMock。请求固定带 `store=false`、`stream=true`，并用 `prompt_cache_key` 做缓存。Chat Completions 格式的消息和工具会被转成 Responses 格式（system → instructions，tool → function_call_output）。令牌快过期或调用返回 401 时，先重读 auth.json（CLI 可能已经刷新过），再自己刷新（表单 POST 到 auth.openai.com），写回时加文件锁、原子替换，不会把 CLI 的登录挤掉。这个接口不是公开 API，随时可能变，所以始终保留后备。
 - **配置**：`[llm] focus_backend = "codex_http"`、`focus_model`。主循环（思考 + 写手）走 `FallbackLLM([codex_http, deepseek])`。设置页里可以改，改完要重启。sandbox-agent 现在用 `gpt-6-luna`：完整一轮约 5 秒（DeepSeek 约 2.5 秒），思考时间会从发消息前的模拟回复延迟里扣掉。账号可用模型从 `GET /backend-api/codex/models` 查；`gpt-5.4-mini` 不支持 ChatGPT 账号。原来每天约 0.65 美元的 DeepSeek 用量会降到只剩后备调用。
+- **说话换回 DeepSeek**：主人觉得 GPT 写出来的话太蠢。`[llm] writer_backend = "deepseek"` 让写手（`loop.writer`，用量记为 kind=writer）用 deepseek-flash，后备是 GPT。思考（planner、折叠、反思）、话题（日常、主动找人、空闲阅读）、画图仍走 GPT 订阅。
 - **画图也走 HTTP**：`codex_http.generate_image()` 用 Responses 自带的 `image_generation` 工具，约 20 秒出一张 PNG（原来起 `codex exec` 进程最多要等 145 秒）。画自己时把参考图作为 input_image 一起发。失败再退回命令行（`_generate_cli`）。
 - **表情包库合并**：`send_meme` 先从自己画过的图（`focus_memes`，draw_meme 画完自动入库）里找；找不到就去收藏的表情里找，也就是别人发过、带视觉描述、存在本地的表情（`emoji.pick`）。同一张收藏的表情 6 小时内不重复发。状态里同时列出画过的和最近收藏的几张。
 - **`[llm] backend = "codex_http"`**（sandbox-agent）：其余调用（日常选活动、主动找人、反思等）也不再每次起 codex 进程，后备是 DeepSeek。
