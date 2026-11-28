@@ -171,6 +171,26 @@ class FocusLoop:
             return (0 if watching else 1 if direct else 2, min((m.ts for m in msgs), default=now))
         return sorted(due, key=pressing)
 
+    def group_echo(self, key) -> str:
+        """Did anyone pick up what I last said in this group? (People notice being ignored.)"""
+        recent = self.store.recent(key, 40)
+        mine = [i for i, m in enumerate(recent) if m.outgoing and m.by_agent]
+        if not mine:
+            return ""
+        last = mine[-1]
+        said_at = recent[last].ts
+        if time.time() - said_at > 30 * 60:
+            return ""
+        after = [m for m in recent[last + 1:] if not m.outgoing]
+        if not after:
+            return "你刚才在这个群说的话还没人接"
+        picked = [m for m in after if m.reply_to_me or m.mentions_me or self.cfg.agent.owner_name in (m.text or "")]
+        if picked:
+            return f"有人接了你刚才的话（{picked[0].sender_name}）"
+        if len(after) >= 4:
+            return "你刚才在这个群说的话没人接，大家在聊别的；别硬接着自己的话说"
+        return ""
+
     def maybe_todos(self, now: float):
         """Idle for a while with promises still open: think of them, like "oh right, I still have to…"."""
         if now - self.last_activity < 20 * 60 or now - self.last_todo_check < 3600 or self.asleep() or self.busy:
@@ -334,6 +354,8 @@ class FocusLoop:
                                f"{last.render(40)}" + (f" 等{len(msgs)}条" if len(msgs) > 1 else ""))
         if banners:
             lines.append("手机上弹出来的别的聊天：\n" + "\n".join(banners[-6:]))
+        if key != MAIN and key[1].endswith("@chatroom") and (echo := self.group_echo(key)):
+            lines.append(echo)
         lines.append("现在没有打开聊天；要说话就在 reply 里写 chat 编号" if key == MAIN
                      else f"当前打开的聊天编号：{self.ids.of(key)}")
         if key != MAIN and self.store.muted(key):
