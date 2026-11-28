@@ -320,6 +320,14 @@ class MindContext:
 
     SELF = re.compile(r"我(?:刚|在|正在|今天|明天|昨天|最近|这周|待会|等会|一会)|我(?:要去|去了|吃了|买了|睡|起床|醒|赶|考|写|做完)")
 
+    PROMISE = re.compile(r"(?:晚点|待会|等会|回头|明天|改天|下次|之后|一会)(?:儿)?(?:再)?(?:发|给|告诉|跟|和|帮|问|看|提醒|找|弄|整)|我去(?:问|查|看|找)|记得(?:提醒|叫)我")
+    on_promise = None     # callback(title, text) — set by the loop to note a todo
+
+    def _remember_promises(self, lines: list[str], title: str):
+        for line in lines:
+            if self.PROMISE.search(line) and self.on_promise:
+                self.on_promise(title, f"答应了「{title}」：{line}")
+
     def _remember_self(self, lines: list[str], title: str):
         """What I told someone about myself, so I say the same thing elsewhere."""
         if self.memory is None:
@@ -334,6 +342,7 @@ class MindContext:
             lines = result.get("lines") if isinstance(result, dict) else None
             if lines:
                 self._remember_self(lines, self._title_of_focus())
+                self._remember_promises(lines, self._title_of_focus())
             return f"说了：{' / '.join(lines)}" if lines else f"想说但没发（{self._short(error, 60)}）"
         if name == "wait":
             return ""
@@ -390,6 +399,8 @@ class MindContext:
         if facts:
             parts.append("[之前查到/知道的]\n" + "\n".join(
                 f"- {f.topic}：{f.conclusion}" + (f"（{f.source}）" if f.source else "") for f in facts))
+        if self.memory is not None and (now := self.memory.self_now()):
+            parts.append(f"[我最近的状况] {now}")
         if self.recalled:
             parts.append("[想起来的事（以前的，不一定和现在有关）]\n" + "\n".join(f"- {x}" for x in self.recalled))
         summary = self.state.summary

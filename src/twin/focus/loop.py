@@ -57,6 +57,10 @@ class FocusLoop:
         from .memory import Memory
         self.memory = Memory(self.store, self.llm)
         self.mind.memory = self.memory
+        stream = getattr(hub, "stream", None)
+        if stream is not None:
+            self.mind.on_promise = lambda title, text: (
+                None if any(t.get("todo") == text for t in stream.threads()) else stream.promise(title, text))
         try:
             seeded = self.memory.seed(self.cfg)
             if seeded:
@@ -223,7 +227,7 @@ class FocusLoop:
         """Who is in front of me: the relationship with this chat, and in a group, with the speakers."""
         if key == MAIN:
             return ""
-        parts = []
+        parts = [f"和这个聊天：{self.memory.familiarity(key)}"]
         memory = self.hub.agent.relationship(key)
         if memory:
             parts.append(f"对这个聊天的印象：{memory[:500]}")

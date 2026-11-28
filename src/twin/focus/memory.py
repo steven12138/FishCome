@@ -31,6 +31,9 @@ PROFILE_PROMPT = """你在给自己记一个人的小档案（只给自己看）
 这个人是谁（称呼、身份、和我的关系）、ta 在意/喜欢什么、最近在忙什么、说话习惯、和我之间的梗或约定。
 只写聊天里有依据的事，区分 ta 的玩笑和真事；旧档案里过时的信息改掉。只输出档案正文。"""
 
+SELF_PROMPT = """根据你最近几篇日记，用第一人称写 2-3 句“我最近的状况”：最近在忙什么、心情和状态怎么样、在惦记什么事。
+只写日记里有的，口语，别写成简介。只输出正文。"""
+
 REFLECT_PROMPT = """你是这个人自己，现在空下来了，回顾一下刚才这段时间（材料是你自己的记录）。
 用第一人称、口语、像随手记的日记写 3-6 句：发生了什么、和谁聊了什么、自己的感受、还有什么没办完或者想接着做的。
 不要编材料里没有的事。只输出日记正文。"""
@@ -264,6 +267,39 @@ class Memory:
         text = text.strip()
         if text:
             self.remember("diary", text[:800], importance=7.0)
+            await self._update_self()
+
+    async def _update_self(self):
+        """The slow layer of who I am right now, rebuilt from the latest diary entries."""
+        diaries = [t for (t,) in self.store.db.execute(
+            "SELECT text FROM focus_memory WHERE kind='diary' ORDER BY ts DESC LIMIT 4")]
+        if not diaries:
+            return
+        try:
+            text = await asyncio.wait_for(self.llm.complete(SELF_PROMPT, "\n\n".join(reversed(diaries))), 60)
+        except Exception as error:
+            log.info("self update failed: %s", error)
+            return
+        if text.strip():
+            with self.store.db:
+                self.store.db.execute("DELETE FROM focus_memory WHERE kind='self_now'")
+            self.remember("self_now", " ".join(text.split())[:400], importance=6.0)
+
+    def self_now(self) -> str:
+        row = self.store.db.execute("SELECT text FROM focus_memory WHERE kind='self_now' ORDER BY ts DESC LIMIT 1").fetchone()
+        return row[0] if row else ""
+
+    def familiarity(self, key) -> str:
+        """How well I know this chat: how much we've talked, and when last."""
+        row = self.store.db.execute(
+            "SELECT count(*), sum(json_extract(payload,'$.outgoing')), max(ts), min(ts) FROM messages "
+            "WHERE channel=? AND chat=?", key).fetchone()
+        total, mine, last, first = row[0] or 0, row[1] or 0, row[2], row[3]
+        if not total:
+            return "第一次聊"
+        days = (time.time() - first) / 86400 if first else 0
+        level = "很熟" if mine >= 200 else "挺熟" if mine >= 50 else "聊过一些" if mine >= 8 else "不太熟"
+        return f"{level}（{int(days)} 天里聊过 {total} 条，我说了 {mine} 条）"
 
     def _spawn(self, coro):
         try:
