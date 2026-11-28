@@ -35,7 +35,8 @@ MAX_ROUNDS = 8
 MAIN = ("focus", "main")
 SCRATCH_BUDGET = 14000
 CHAT_TOOLS = {"chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
-              "pip_install", "python_reset", "draw_meme", "note_todo", "done_todo", "tell_owner", "recall"}
+              "pip_install", "python_reset", "draw_meme", "note_todo", "done_todo", "tell_owner", "recall",
+              "discover_tools"}
 
 
 def _flash(cfg, fallback):
@@ -83,7 +84,8 @@ class FocusLoop:
         self.task: asyncio.Task | None = None
         self.busy = False
         self.closed = False
-        self.deferred: list[Message] = []       # lines seen mid-step; added after the step's tool results
+        self.deferred: list[Message] = []
+        self.loaded_tools: list[str] = []       # opened with discover_tools; cleared when the session ends       # lines seen mid-step; added after the step's tool results
 
     # -- lifecycle ----------------------------------------------------------------------
     def ensure_running(self):
@@ -194,9 +196,12 @@ class FocusLoop:
             batch = self.take(key)
             notes = self.internal_due.pop(key, [])
             switched = self.mind.focus != key
+            if switched:
+                self.loaded_tools = []               # tools in hand belong to the chat being left
             if self.mind.focus == key and len(json.dumps(self.mind.state.scratch, ensure_ascii=False)) > SCRATCH_BUDGET:
                 self.mind.close_session()
                 self.mind.screen_text = ""          # redraw the screen fresh
+                self.loaded_tools = []
             self.mind.open(key, batch)
             for note in notes:
                 self.mind.add_note(f"[内部] {note}")
@@ -220,8 +225,9 @@ class FocusLoop:
 
     # -- 3. read & decide --------------------------------------------------------------------
     def system(self) -> str:
+        from .tools import CAPABILITY_NOTE
         persona = self.cfg.agent.persona.strip() or "（没有额外设定）"
-        return prompts.PLANNER.format(name=self.cfg.agent.owner_name, persona=persona)
+        return prompts.PLANNER.format(name=self.cfg.agent.owner_name, persona=persona) + "\n\n" + CAPABILITY_NOTE
 
     def people(self, key) -> str:
         """Who is in front of me: the relationship with this chat, and in a group, with the speakers."""
@@ -287,6 +293,10 @@ class FocusLoop:
         self.turn_started = time.time()
         self.current = tuple(key)
         self.busy = True
+        self.memory.begin_session()
+        if key == MAIN:
+            # Nothing open: whatever it does is about other chats, so the social tools are in hand.
+            self.loaded_tools = ["list_chats", "open_chat", "search_messages"]
         self.store.trace(self.turn_id, MAIN, "turn_start", {"chat": list(key), "context_chars": self.mind.size()})
         try:
             if self.mind.needs_fold():
@@ -331,6 +341,7 @@ class FocusLoop:
         finally:
             self.busy = False
             self.current = None
+            self.loaded_tools = []                   # back to the default set when the round ends
             self.store.trace(self.turn_id, MAIN, "turn_end", {"chat": list(key), "context_chars": self.mind.size()})
 
     async def execute(self, call: dict) -> bool:
@@ -350,7 +361,7 @@ class FocusLoop:
                 result, pause = await self.reply(args)
             elif name == "wait":
                 result, pause = self.wait(args.get("seconds")), True
-            elif name in CHAT_TOOLS and any(s["function"]["name"] == name for s in self.tools.specs(all_tools=True)):
+            elif name in CHAT_TOOLS and name in self.tools.allowed():
                 result = await getattr(self.tools, name)(**args)
             else:
                 result = {"error": f"没有这个工具：{name}"}

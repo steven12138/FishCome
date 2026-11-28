@@ -12,7 +12,6 @@ import asyncio
 import dataclasses
 import json
 import logging
-import re
 import time
 from collections import Counter
 
@@ -46,37 +45,77 @@ WAIT = _fn("wait", "暂停思考，不发消息。不填 seconds 表示结束本
            {"seconds": {"type": "integer", "description": "等待秒数"}})
 
 CHAT_HISTORY = _fn("chat_history", (
-    "翻某个聊天的聊天记录：比上下文更早的、或某条消息前后的。有人说“看聊天记录”“上面那张图”“刚才说的”时先用它，别叫人重发。"
-    "图片和表情显示成 [图片：内容]。"), {
+    "翻某个聊天更早的记录，或者某条消息前后。\n"
+    "适用：有人说“看聊天记录”“上面那张图”“刚才说的”而屏幕上找不到；需要核对谁之前说过什么。\n"
+    "不适用：屏幕上已经有的内容。图片和表情会显示成 [图片：内容]。"), {
     "chat": CHAT, "query": {"type": "string", "description": "可选：关键词"},
     "around_msg_id": {"type": "string", "description": "可选：看这条消息前后"},
     "limit": {"type": "integer", "description": "条数，默认 30，最多 100"}}, [])
 
-LIST_CHATS = _fn("list_chats", "看一眼最近有动静的聊天和各自最后一条消息（包括还不在名单里的聊天）。", {})
-OPEN_CHAT = _fn("open_chat", "按名字打开一个聊天（备注名/群名/昵称），把它加入聊天名单并返回最近的消息；之后可以对它 reply。",
-                {"name": {"type": "string"}, "limit": {"type": "integer"}}, ["name"])
-SEARCH = _fn("search_messages", "在所有能看的聊天里搜关键词。", {"query": {"type": "string"}}, ["query"])
-WEB_SEARCH = _fn("web_search", "上网快速查一下事实、产品功能、新闻、新东西（几秒，返回答案和出处）。要说的话里有你没把握的事实时，reply 之前先查。", {"query": {"type": "string"}}, ["query"])
-WEB_LOOKUP = _fn("web_lookup", "用浏览器打开网页读原文（慢，适合读具体链接或需要翻页的内容）。",
-                 {"query": {"type": "string"}, "url": {"type": "string"}}, ["query"])
-PYTHON = _fn("python", ("在隔离的 Python 沙盒里运行代码（没有网络、看不到主人的文件），返回输出或报错。"
-                        "别人让你写代码、跑程序、算东西就直接用；结果要 print 出来。"),
-             {"code": {"type": "string", "description": "完整的 Python 源码"}}, ["code"])
-PIP = _fn("pip_install", "给 Python 沙盒装包（现成 wheel），例如 scipy、sympy、matplotlib。",
+LIST_CHATS = _fn("list_chats", "看一眼最近有动静的聊天和各自最后一条消息。\n适用：想找某个聊天、想知道别处在聊什么。", {})
+OPEN_CHAT = _fn("open_chat", "按名字打开另一个聊天（备注名/群名/昵称），返回最近的消息和它的 chat 编号，之后可以对它 reply。\n"
+                "适用：别人让你去问某人、转告、看看某个群在聊什么。", {"name": {"type": "string"}, "limit": {"type": "integer"}}, ["name"])
+SEARCH = _fn("search_messages", "在所有能看的聊天里搜关键词。\n适用：想找某件事在哪个聊天说过。不适用：当前聊天里的事（用 chat_history）。",
+             {"query": {"type": "string"}}, ["query"])
+
+WEB_SEARCH = _fn("web_search", (
+    "快速上网查真实、具体、可能变化的信息（几秒，返回答案和出处）。\n"
+    "适用：要说的话里有你没把握的事实——产品和功能怎么用、新闻、价格、政策、地名、数字、没听过的词或梗；别人让你查。\n"
+    "不适用：问候、闲聊、接梗、表达情绪、主观看法；聊天里已经说清楚的事；为了显得认真而查。"),
+    {"query": {"type": "string"}}, ["query"])
+WEB_LOOKUP = _fn("web_lookup", (
+    "用浏览器打开网页读原文（慢，几十秒）。\n"
+    "适用：别人发来链接要你看；web_search 的答案不够、需要读具体页面。\n不适用：一句话能查到的事实（用 web_search）。"),
+    {"query": {"type": "string"}, "url": {"type": "string"}}, ["query"])
+
+PYTHON = _fn("python", (
+    "在隔离的 Python 沙盒里执行代码（没有网络、看不到主人的文件），返回输出或报错。结果要 print 出来。\n"
+    "适用：别人让你写/跑代码、看程序会不会报错；精确计算（大数乘除、方程、矩阵、统计）；验证你没把握的计算结果；处理一段数据。\n"
+    "不适用：普通闲聊；概念解释；玩笑和修辞（“跑一下步”不是跑代码）；心算就够的简单数。"),
+    {"code": {"type": "string", "description": "完整的 Python 源码"}}, ["code"])
+PIP = _fn("pip_install", "给 Python 沙盒装包（只装现成 wheel，例如 scipy、sympy、matplotlib）。\n适用：python 报 ModuleNotFoundError / 缺包。",
           {"packages": {"type": "array", "items": {"type": "string"}}}, ["packages"])
-PY_RESET = _fn("python_reset", "把 Python 沙盒重置成干净的（删掉装过的包）。", {})
-DRAW = _fn("draw_meme", ("画一张梗图直接发到这个聊天。只在有人明确想看、或者大家把一个梗聊出了具体画面时用，"
-                         "别画太多（30 分钟最多一张，一天最多四张）。concept 一句话写清画面和笑点。"),
-           {"chat": CHAT, "concept": {"type": "string"}}, ["concept"])
-NOTE_TODO = _fn("note_todo", "记下一件你用工具就能办、还没办完的事（比如去别的聊天问某人、查个东西回头告诉对方）。",
-                {"chat": CHAT, "text": {"type": "string"}}, ["text"])
-DONE_TODO = _fn("done_todo", "把状态里 open_threads 的一件事划掉。",
-                {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
-TELL_OWNER = _fn("tell_owner", "告诉主人本人：这事得他自己知道/处理（会弹通知）。", {
-    "chat": CHAT, "reason": {"type": "string"}, "urgency": {"type": "string", "enum": ["low", "high"]}},
-    ["reason"])
-RECALL = _fn("recall", "主动回想：以前发生过的事、和某个人的过往、之前查到过的东西、日记。想不起来某件事、别人提到过去的事时用。",
+PY_RESET = _fn("python_reset", "把 Python 沙盒重置成干净的（删掉装过的包）。\n适用：环境装坏了、包冲突。", {})
+
+DRAW = _fn("draw_meme", (
+    "画一张梗图直接发到这个聊天（限额：30 分钟最多一张，一天最多四张）。concept 一句话写清画面和笑点。\n"
+    "适用：有人明确想看你画；大家把一个梗聊出了具体画面、画出来会很好笑。\n不适用：普通聊天；只是提到“图”“图书馆”。"),
+    {"chat": CHAT, "concept": {"type": "string"}}, ["concept"])
+
+NOTE_TODO = _fn("note_todo", "记下一件你用工具就能办、还没办完的事（比如去别的聊天问某人、查个东西回头告诉对方）。\n"
+                "不适用：只有主人本人能办的事（用 tell_owner）。", {"chat": CHAT, "text": {"type": "string"}}, ["text"])
+DONE_TODO = _fn("done_todo", "把状态里 open_threads 的一件事划掉。", {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
+TELL_OWNER = _fn("tell_owner", ("告诉主人本人：这事得他自己知道/处理（会弹通知）。\n"
+                                "适用：对方可能有危险、生病受伤、想不开；借钱转账要东西；认真的感情问题；要主人拍板的约定；对方生主人的气；"
+                                "只有主人本人能办的事。"), {
+    "chat": CHAT, "reason": {"type": "string"}, "urgency": {"type": "string", "enum": ["low", "high"]}}, ["reason"])
+RECALL = _fn("recall", ("主动回想：以前发生过的事、和某个人的过往、之前查到过的东西、日记、你跟别人说过的关于自己的事。\n"
+                        "适用：别人提到过去的事而你想不起来；想确认自己之前怎么说的。不适用：屏幕上已经有的内容。"),
              {"chat": CHAT, "query": {"type": "string"}}, [])
+
+DISCOVER = _fn("discover_tools", (
+    "打开一组额外的能力（下一步就能用里面的工具）。日常聊天通常不需要。\n"
+    "能力组：web（读网页原文）、python（执行代码、精确计算）、social（看别的聊天、跨聊天搜消息、去别的聊天说话）、"
+    "creative（画梗图）。也可以用 need 描述想做什么，自动找合适的组。"),
+    {"category": {"type": "string", "enum": ["web", "python", "social", "creative"]},
+     "need": {"type": "string", "description": "可选：想做什么，比如“算一个矩阵的特征值”"}}, [])
+
+# Capability groups behind discover_tools (OpenAI-style namespaces); each loads as a whole.
+CATALOG: dict[str, dict] = {
+    "web": {"tools": ["web_lookup"], "about": "读网页原文、打开链接",
+            "words": "网页 链接 网站 文章 原文 打开 浏览 读 页面 github 网址"},
+    "python": {"tools": ["python"], "about": "执行代码、精确计算、验证程序、处理数据",
+               "words": "代码 程序 运行 执行 报错 计算 算 数学 方程 矩阵 特征值 统计 数据 乘 除 积分 python 脚本 函数"},
+    "social": {"tools": ["list_chats", "open_chat", "search_messages"], "about": "看别的聊天、跨聊天搜消息、去别的聊天说话",
+               "words": "别的聊天 群 问问 帮我问 转告 告诉 那边 搜 找 消息 聊天记录"},
+    "creative": {"tools": ["draw_meme"], "about": "画梗图", "words": "画 图 梗图 表情包 p图 画面"},
+}
+# Deeper tools: loaded by a real signal (python reported a missing module / broken env).
+DEEP = {"python_env": ["pip_install", "python_reset"]}
+
+CAPABILITY_NOTE = ("除了常用工具，你还有这些能力，需要时先用 discover_tools 打开：" +
+                   "；".join(f"{k}（{v['about']}）" for k, v in CATALOG.items()) +
+                   "。日常聊天通常用不到额外工具。")
 
 
 def _grams(text: str) -> Counter:
@@ -91,34 +130,56 @@ class Toolbox:
         self.store = loop.store
         self.cfg = loop.cfg
 
-    CODE_CUE = re.compile(r"代码|程序|python|py\b|脚本|运行|跑一下|跑下|执行|报错|算一下|计算|算算|import|print|函数|bug|编程", re.I)
-    DRAW_CUE = re.compile(r"画|图|梗图|表情包|p图|做张")
-    PAGE_CUE = re.compile(r"https?://|链接|网页|网站|文章|原文")
-    CHAT_CUE = re.compile(r"群|问问|帮我问|转告|告诉他|告诉她|那边|别的聊天|另一个")
+    ALL = {f["function"]["name"]: f for f in [REPLY, WAIT, CHAT_HISTORY, LIST_CHATS, OPEN_CHAT, SEARCH, WEB_SEARCH,
+                                                WEB_LOOKUP, PYTHON, PIP, PY_RESET, DRAW, NOTE_TODO, DONE_TODO,
+                                                TELL_OWNER, RECALL, DISCOVER]}
+    CORE = ["reply", "wait", "chat_history", "recall", "note_todo", "done_todo", "tell_owner", "discover_tools"]
 
-    def situation(self) -> str:
-        mind = self.loop.mind
-        return mind.screen_text[-2500:] + " ".join(str(m.get("content", ""))[-500:] for m in mind.state.scratch[-6:])
+    def allowed(self) -> set[str]:
+        """Tool policy (what may run at all) — separate from what is currently shown."""
+        from ..tools import python as python_tool
+        names = set(self.CORE) | {"list_chats", "open_chat", "search_messages"}
+        if self.cfg.agent.web_access:
+            names.add("web_search")
+            if self.cfg.exploration.browser_ws:
+                names.add("web_lookup")
+        if self.cfg.agent.python_tools and python_tool.available():
+            names |= {"python", "pip_install", "python_reset"}
+        if self.cfg.agent.draw_memes:
+            names.add("draw_meme")
+        return names
 
     def specs(self, all_tools: bool = False) -> list[dict]:
-        """Core tools always; the rest when the situation calls for them (a person doesn't think of every app)."""
-        from .. tools import python as python_tool
-        seen = self.situation()
-        used = {c["function"]["name"] for m in self.loop.mind.state.scratch for c in (m.get("tool_calls") or [])}
-        out = [REPLY, WAIT, CHAT_HISTORY, RECALL, NOTE_TODO, DONE_TODO, TELL_OWNER]
-        if self.cfg.agent.web_access:
-            out.append(WEB_SEARCH)
-            if self.cfg.exploration.browser_ws and (all_tools or self.PAGE_CUE.search(seen) or "web_lookup" in used):
-                out.append(WEB_LOOKUP)
-        if all_tools or self.CHAT_CUE.search(seen) or used & {"open_chat", "list_chats", "search_messages"} \
-                or self.loop.current == ("focus", "main"):
-            out += [LIST_CHATS, OPEN_CHAT, SEARCH]
-        if self.cfg.agent.python_tools and python_tool.available() and (
-                all_tools or self.CODE_CUE.search(seen) or used & {"python", "pip_install", "python_reset"}):
-            out += [PYTHON, PIP, PY_RESET]
-        if self.cfg.agent.draw_memes and (all_tools or self.DRAW_CUE.search(seen) or "draw_meme" in used):
-            out.append(DRAW)
-        return out
+        """Core tools + whatever this session opened with discover_tools (progressive disclosure)."""
+        allowed = self.allowed()
+        shown = list(self.CORE) + (["web_search"] if "web_search" in allowed else [])
+        names = allowed if all_tools else [*shown, *self.loop.loaded_tools]
+        return [self.ALL[n] for n in dict.fromkeys(names) if n in allowed and n in self.ALL]
+
+    async def discover_tools(self, category: str = "", need: str = ""):
+        allowed = self.allowed()
+        group = category if category in CATALOG else ""
+        if not group and need:
+            want = _grams(need)
+            scored = sorted(((sum((want & _grams(v["about"] + " " + v["words"])).values()), k)
+                             for k, v in CATALOG.items()), reverse=True)
+            group = scored[0][1] if scored and scored[0][0] > 0 else ""
+        if not group:
+            return {"error": "说说是哪一组（web / python / social / creative）或者想做什么",
+                    "groups": {k: v["about"] for k, v in CATALOG.items()}}
+        names = [n for n in CATALOG[group]["tools"] if n in allowed]
+        if not names:
+            return {"error": f"{group} 这组能力现在没开（设置里关着）"}
+        for n in names:
+            if n not in self.loop.loaded_tools:
+                self.loop.loaded_tools.append(n)
+        return {"result": f"已打开 {group}：{CATALOG[group]['about']}，下一步就能用",
+                "tools": {n: self.ALL[n]["function"]["description"].split("\n")[0] for n in names}}
+
+    def load_deep(self, group: str):
+        for n in DEEP.get(group, []):
+            if n in self.allowed() and n not in self.loop.loaded_tools:
+                self.loop.loaded_tools.append(n)
 
     # -- helpers ------------------------------------------------------------------
     def _allowed(self, key) -> bool:
@@ -218,7 +279,11 @@ class Toolbox:
         try:
             return {"output": (await python_tool.evaluate(code)) or "（没有输出）"}
         except ValueError as error:
-            return {"error": str(error)[:2000]}
+            text = str(error)
+            if "ModuleNotFoundError" in text or "No module named" in text or "ImportError" in text:
+                self.load_deep("python_env")
+                text += "\n（缺包：pip_install 已经可以用了，装好再跑一次）"
+            return {"error": text[:2000]}
 
     async def pip_install(self, packages):
         from ..tools import python as python_tool
@@ -275,14 +340,18 @@ class Toolbox:
 
     async def recall(self, query: str = "", chat: str = ""):
         out = {}
-        people = []
-        if chat:
-            key = self._key(chat)
-            people = list(dict.fromkeys(m.sender_name for m in self.store.recent(key, 40) if not m.outgoing))
+        key = self._key(chat) if chat else (self.loop.current if self.loop.current != ("focus", "main") else None)
+        ids, names = [], []
+        if key:
+            recent = self.store.recent(key, 40)
+            ids = list(dict.fromkeys([m.sender_id for m in recent if not m.outgoing and m.sender_id]
+                                     + ([] if key[1].endswith("@chatroom") else [key[1]])))
+            names = list(dict.fromkeys(m.sender_name for m in recent if not m.outgoing and m.sender_name))
             if not key[1].endswith("@chatroom") and (profile := self.loop.memory.profile(key[1])):
                 out["profile"] = profile
-        if query or people:
-            out["memories"] = self.loop.memory.search(query or " ".join(people), people) or ["想不起来了"]
+        scope = f"{key[0]}|{key[1]}" if key else ""
+        if query or names:
+            out["memories"] = self.loop.memory.search(query or " ".join(names), ids, scope_key=scope) or ["想不起来了"]
         if chat:
             key = self._key(chat)
             memory = (self.store.impression(key) or {}).get("text", "")

@@ -89,6 +89,7 @@ class Episode:
     ts: float
     chat: str          # chat title (or "自己")
     text: str
+    private: bool = False   # from a private chat: background only, not to be repeated elsewhere
 
 
 @dataclass
@@ -211,7 +212,20 @@ class MindContext:
         self.cue_recall(new or history[-6:])
 
     def screen_people(self, history: list[Message]) -> list[str]:
+        """Display names of the people on screen."""
         return list(dict.fromkeys(m.sender_name for m in history if not m.outgoing and m.sender_name))
+
+    def screen_ids(self, history: list[Message]) -> list[str]:
+        """Stable ids of the people on screen (a private chat's id is the person's id)."""
+        ids = [m.sender_id for m in history if not m.outgoing and m.sender_id]
+        key = self.focus
+        if key and not key[1].endswith("@chatroom") and key != ("focus", "main"):
+            ids.append(key[1])
+        return list(dict.fromkeys(ids))
+
+    def scope_key(self) -> str:
+        key = self.focus
+        return "" if not key or key == ("focus", "main") else f"{key[0]}|{key[1]}"
 
     def recall_for_screen(self, history: list[Message]):
         """What comes to mind by itself on seeing this chat (older than what is already in view)."""
@@ -220,7 +234,8 @@ class MindContext:
             return
         shown_from = min((e.ts for e in self.state.episodes[-40:]), default=time.time())
         try:
-            self.recalled = self.memory.involuntary(self.screen_text, self.screen_people(history), shown_from)
+            self.recalled = self.memory.involuntary(self.screen_text, self.screen_ids(history), shown_from,
+                                                    scope_key=self.scope_key())
         except Exception as error:
             log.info("involuntary recall failed: %s", error)
 
@@ -233,8 +248,8 @@ class MindContext:
         texts = [m.render(300) for m in messages if not m.outgoing and self.PAST.search(m.text or "")]
         if not texts:
             return
-        people = list(dict.fromkeys(m.sender_name for m in messages if not m.outgoing and m.sender_name))
-        found = self.memory.search(" ".join(texts), people, limit=4)
+        found = self.memory.search(" ".join(texts), self.screen_ids(messages), limit=4, scope_key=self.scope_key())
+        found = [x for x in found if not x.endswith("别在这里说出来）")]   # by itself, only what belongs here
         for line in found:
             if line not in self.recalled:
                 self.recalled.append(line)
@@ -297,11 +312,13 @@ class MindContext:
         parts = [p for p in [thought.strip()[:200], "；".join(a for a in actions if a)] if p]
         if parts:
             text = "；".join(parts)
-            self.state.episodes.append(Episode(time.time(), title, text))
+            private = bool(key) and key != ("focus", "main") and not key[1].endswith("@chatroom")
+            self.state.episodes.append(Episode(time.time(), title, text, private))
             if self.memory is not None and key is not None and key != ("focus", "main"):
-                people = self.screen_people(self.store.recent(key, 30))
-                self.memory.remember("episode", text, chat=title, people=people,
-                                     importance=self.memory.importance(text, actions))
+                recent = self.store.recent(key, 30)
+                self.memory.remember("episode", text, chat=title, people=self.screen_people(recent),
+                                     person_ids=self.screen_ids(recent), chat_key=f"{key[0]}|{key[1]}",
+                                     private=private, importance=self.memory.importance(text, actions))
             elif self.memory is not None:
                 self.memory.remember("episode", text, chat="自己", importance=self.memory.importance(text, actions))
         self.state.scratch = []
@@ -334,7 +351,8 @@ class MindContext:
             return
         for line in lines:
             if self.SELF.search(line) and len(line) >= 4:
-                self.memory.remember("self", f"跟「{title}」说过自己：{line}", chat=title, importance=4.5)
+                self.memory.remember("self", f"跟「{title}」说过自己：{line}", chat=title, importance=4.5,
+                                     chat_key=self.scope_key())
 
     def _action_note(self, name: str, args: dict, result) -> str:
         error = isinstance(result, dict) and result.get("error")
@@ -411,7 +429,7 @@ class MindContext:
             parts.append("[较早的事（摘要，不是原话）]\n" + "\n".join(folded))
         if self.state.episodes:
             parts.append("[之前发生了什么]\n" + "\n".join(
-                f"- {time.strftime('%H:%M', time.localtime(e.ts))} 在「{e.chat}」：{e.text}"
+                f"- {time.strftime('%H:%M', time.localtime(e.ts))} 在「{e.chat}」{'（私聊，别处别提）' if e.private else ''}：{e.text}"
                 for e in self.state.episodes[-40:]))
         return "\n\n".join(parts) or "[记忆] （还没有）"
 

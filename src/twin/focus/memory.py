@@ -68,47 +68,86 @@ class Memory:
                     person TEXT PRIMARY KEY, name TEXT, profile TEXT, updated REAL, through REAL);
                 CREATE TABLE IF NOT EXISTS focus_mood (id INTEGER PRIMARY KEY, value REAL, ts REAL);
             """)
+        self._migrate()
         self._tasks: set[asyncio.Task] = set()
         self.last_reflection = time.time()
+        self.touched: set[int] = set()
+
+    def _migrate(self):
+        """Columns added after the first version; a migration log so seeding is idempotent."""
+        cols = {r[1] for r in self.store.db.execute("PRAGMA table_info(focus_memory)")}
+        with self.store.db:
+            for name, decl in (("chat_key", "TEXT DEFAULT ''"), ("private", "INTEGER DEFAULT 0"),
+                               ("person_ids", "TEXT DEFAULT '[]'"), ("source", "TEXT")):
+                if name not in cols:
+                    self.store.db.execute(f"ALTER TABLE focus_memory ADD COLUMN {name} {decl}")
+            self.store.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS focus_memory_source ON focus_memory(source) "
+                                  "WHERE source IS NOT NULL")
+            self.store.db.execute("CREATE TABLE IF NOT EXISTS focus_migrations (id TEXT PRIMARY KEY, done REAL)")
+
+    def begin_session(self):
+        """Each look at a chat may strengthen a memory once (no double reinforcement)."""
+        self.touched = set()
+
+    SEED = "focus_memory_seed_v1"
 
     def seed(self, cfg):
-        """First start: bring in what Twin already knew (relationship impressions, the stream)."""
-        if self.store.db.execute("SELECT count(*) FROM focus_memory").fetchone()[0]:
+        """Bring in what Twin already knew (relationship impressions, the stream). Idempotent: every
+        row carries its source id, and the migration is marked done only after it all went in."""
+        if self.store.db.execute("SELECT 1 FROM focus_migrations WHERE id=?", (self.SEED,)).fetchone():
             return 0
         added = 0
-        try:
-            rows = self.store.db.execute("SELECT channel, chat, text FROM impressions").fetchall()
-        except Exception:
-            rows = []
-        for channel, chat, text in rows:
-            if not text or chat.endswith("@chatroom"):
-                continue
-            last = self.store.db.execute("SELECT json_extract(payload,'$.chat_title') FROM messages WHERE channel=? "
-                                         "AND chat=? ORDER BY ts DESC LIMIT 1", (channel, chat)).fetchone()
-            name = (last[0] if last and last[0] else chat)
-            with self.store.db:
-                self.store.db.execute("INSERT OR IGNORE INTO focus_people VALUES (?,?,?,?,?)",
-                                      (chat, name, " ".join(text.split())[:300], time.time() - 7200, 0))
-            added += 1
-        try:
-            stream = self.store.db.execute(
-                "SELECT ts, kind, title, text FROM stream WHERE ts > ? AND kind IN ('said','thought','did') "
-                "ORDER BY id DESC LIMIT 200", (time.time() - 3 * 86400,)).fetchall()
-        except Exception:
-            stream = []
-        for ts, kind, title, text in reversed(stream):
-            label = {"said": "说了：", "thought": "想：", "did": "在做："}[kind]
-            self.remember("episode", f"{label}{text[:300]}", chat=title or "", importance=3.0, ts=ts)
-            added += 1
+        with self.store.db:
+            # Rows from the first, non-idempotent seeding (no source id) are redone properly.
+            self.store.db.execute("DELETE FROM focus_memory WHERE source IS NULL AND kind='episode' AND importance=3.0 "
+                                  "AND (text LIKE '说了：%' OR text LIKE '想：%' OR text LIKE '在做：%')")
+            try:
+                rows = self.store.db.execute("SELECT channel, chat, text FROM impressions").fetchall()
+            except Exception:
+                rows = []
+            for channel, chat, text in rows:
+                if not text or chat.endswith("@chatroom"):
+                    continue
+                last = self.store.db.execute("SELECT json_extract(payload,'$.chat_title') FROM messages WHERE channel=? "
+                                             "AND chat=? ORDER BY ts DESC LIMIT 1", (channel, chat)).fetchone()
+                name = last[0] if last and last[0] else chat
+                cur = self.store.db.execute("INSERT OR IGNORE INTO focus_people VALUES (?,?,?,?,?)",
+                                            (chat, name, " ".join(text.split())[:300], time.time() - 7200, 0))
+                added += cur.rowcount
+            try:
+                stream = self.store.db.execute(
+                    "SELECT id, ts, kind, channel, chat, title, text FROM stream WHERE ts > ? "
+                    "AND kind IN ('said','thought','did') ORDER BY id", (time.time() - 3 * 86400,)).fetchall()
+            except Exception:
+                stream = []
+            for sid, ts, kind, channel, chat, title, text in stream[-400:]:
+                label = {"said": "说了：", "thought": "想：", "did": "在做："}[kind]
+                key = f"{channel}|{chat}" if chat else ""
+                private = bool(chat) and not str(chat).endswith("@chatroom")
+                cur = self.store.db.execute(
+                    "INSERT OR IGNORE INTO focus_memory (ts, kind, chat, people, text, importance, chat_key, private, "
+                    "person_ids, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (ts, "episode", title or "", "[]", f"{label}{text[:300]}", 3.0, key, int(private),
+                     json.dumps([chat] if private else []), f"stream:{sid}"))
+                added += cur.rowcount
+            self.store.db.execute("INSERT INTO focus_migrations VALUES (?, ?)", (self.SEED, time.time()))
         return added
 
     # -- writing ----------------------------------------------------------------------------
     def remember(self, kind: str, text: str, *, chat: str = "", people: list[str] | None = None,
-                 importance: float = 3.0, ts: float | None = None) -> int:
+                 importance: float = 3.0, ts: float | None = None, chat_key: str = "", private: bool = False,
+                 person_ids: list[str] | None = None) -> int:
+        """people = display names; person_ids = stable platform ids (the identity that matters)."""
+        dup = self.store.db.execute("SELECT id FROM focus_memory WHERE kind=? AND text=? AND ts>?",
+                                    (kind, text, time.time() - 86400)).fetchone()
+        if dup:
+            return dup[0]
         with self.store.db:
             cur = self.store.db.execute(
-                "INSERT INTO focus_memory (ts, kind, chat, people, text, importance) VALUES (?,?,?,?,?,?)",
-                (ts or time.time(), kind, chat, json.dumps(people or [], ensure_ascii=False), text, importance))
+                "INSERT INTO focus_memory (ts, kind, chat, people, text, importance, chat_key, private, person_ids) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (ts or time.time(), kind, chat, json.dumps(people or [], ensure_ascii=False), text, importance,
+                 chat_key, int(private), json.dumps(person_ids or [])))
         return cur.lastrowid
 
     @staticmethod
@@ -128,8 +167,10 @@ class Memory:
         return min(10.0, score)
 
     # -- recall -------------------------------------------------------------------------------
+    COLS = "id, ts, kind, chat, person_ids, text, importance, recalls, last_recalled, chat_key, private"
+
     def score(self, row, cue: Counter, people: set[str], now: float) -> float:
-        _id, ts, kind, chat, people_json, text, importance, recalls, last_recalled = row
+        _id, ts, kind, chat, people_json, text, importance, recalls, last_recalled = row[:9]
         hours = max(0.0, (now - max(ts, last_recalled or 0)) / 3600)
         # Recalled memories fade slower: the half-life grows with each recall.
         half_life = 24.0 * (1 + recalls) * (2 if importance >= 7 else 1)
@@ -142,16 +183,37 @@ class Memory:
         person_bonus = 0.15 if people & who else 0.0
         return relevance * 1.0 + person_bonus + 0.25 * recency + 0.03 * importance
 
-    def involuntary(self, cue_text: str, people: list[str], exclude_after: float, limit: int = 3) -> list[str]:
+    @staticmethod
+    def visible(row, scope_key: str, scope_people: set[str]) -> bool:
+        """What may come to mind *here* (session isolation): this chat's own past, facts and things
+        I said about myself anywhere; in a private chat also what involved this same person.
+        Other private chats and diaries never surface by themselves in another chat."""
+        kind, chat_key, private = row[2], row[9] or "", bool(row[10])
+        if kind in ("fact", "self", "self_now"):
+            return True
+        if chat_key and chat_key == scope_key:
+            return True
+        if not scope_key:                      # nothing open: thinking alone, everything is mine
+            return True
+        try:
+            ids = set(json.loads(row[4] or "[]"))
+        except ValueError:
+            ids = set()
+        scope_is_private = not scope_key.endswith("@chatroom")
+        return scope_is_private and not private and bool(ids & scope_people)
+
+    def involuntary(self, cue_text: str, person_ids: list[str], exclude_after: float, scope_key: str = "",
+                    limit: int = 3) -> list[str]:
         """What comes to mind by itself when looking at this screen (only older things, not what's already shown)."""
         cue = _grams(cue_text[-1500:])
         if not cue:
             return []
         now = time.time()
-        rows = self.store.db.execute(
-            "SELECT id, ts, kind, chat, people, text, importance, recalls, last_recalled FROM focus_memory "
-            "WHERE ts < ? ORDER BY ts DESC LIMIT 600", (exclude_after,)).fetchall()
-        scored = sorted(((self.score(r, cue, set(people), now), r) for r in rows), key=lambda x: x[0], reverse=True)
+        people = set(person_ids)
+        rows = [r for r in self.store.db.execute(
+            f"SELECT {self.COLS} FROM focus_memory WHERE ts < ? ORDER BY ts DESC LIMIT 600", (exclude_after,))
+            if self.visible(r, scope_key, people)]
+        scored = sorted(((self.score(r, cue, people, now), r) for r in rows), key=lambda x: x[0], reverse=True)
         out = []
         for value, row in scored[:limit]:
             if value < 0.42 or _relevance(cue, row[5]) < 0.08:
@@ -160,31 +222,46 @@ class Memory:
             out.append(self._line(row))
         return out
 
-    def search(self, query: str, people: list[str] | None = None, limit: int = 6) -> list[str]:
+    def search(self, query: str, person_ids: list[str] | None = None, limit: int = 6, scope_key: str = "") -> list[str]:
+        """Deliberate recall: everything is searchable, but what came from another private chat is
+        marked so it isn't repeated here."""
         cue = _grams(query)
         now = time.time()
-        rows = self.store.db.execute(
-            "SELECT id, ts, kind, chat, people, text, importance, recalls, last_recalled FROM focus_memory "
-            "ORDER BY ts DESC LIMIT 3000").fetchall()
-        scored = sorted(((self.score(r, cue, set(people or []), now), r) for r in rows), key=lambda x: x[0], reverse=True)
+        people = set(person_ids or [])
+        rows = self.store.db.execute(f"SELECT {self.COLS} FROM focus_memory ORDER BY ts DESC LIMIT 3000").fetchall()
+        scored = sorted(((self.score(r, cue, people, now), r) for r in rows), key=lambda x: x[0], reverse=True)
         out = []
-        for value, row in scored[:limit]:
-            if _relevance(cue, row[5]) < 0.05 and not (set(people or []) & set(json.loads(row[4] or "[]"))):
+        for value, row in scored[:limit * 2]:
+            try:
+                ids = set(json.loads(row[4] or "[]"))
+            except ValueError:
+                ids = set()
+            if _relevance(cue, row[5]) < 0.05 and not (people & ids):
                 continue
             self._touch(row[0])
-            out.append(self._line(row))
+            line = self._line(row)
+            if scope_key and not self.visible(row, scope_key, people):
+                line += "（这是别处的私事，别在这里说出来）"
+            out.append(line)
+            if len(out) >= limit:
+                break
         return out
 
     def _touch(self, memory_id: int):
+        """Recalling strengthens a memory — once per session, and at most once an hour."""
+        if memory_id in self.touched:
+            return
+        self.touched.add(memory_id)
         with self.store.db:
-            self.store.db.execute("UPDATE focus_memory SET recalls = recalls + 1, last_recalled = ? WHERE id = ?",
-                                  (time.time(), memory_id))
+            self.store.db.execute("UPDATE focus_memory SET recalls = min(recalls + 1, 12), last_recalled = ? "
+                                  "WHERE id = ? AND last_recalled < ?", (time.time(), memory_id, time.time() - 3600))
 
     @staticmethod
     def _line(row) -> str:
-        _id, ts, kind, chat, _people, text, *_ = row
+        _id, ts, kind, chat, _people, text = row[:6]
+        private = bool(row[10]) if len(row) > 10 else False
         label = {"episode": "", "fact": "知道的：", "diary": "日记：", "self": ""}.get(kind, "")
-        where = f"在「{chat}」" if chat and kind == "episode" else ""
+        where = f"在「{chat}」{'（私聊）' if private else ''}" if chat and kind == "episode" else ""
         return f"{time.strftime('%m-%d %H:%M', time.localtime(ts))} {where}{label}{text}"
 
     # -- people ---------------------------------------------------------------------------------
