@@ -66,7 +66,7 @@ chat=other_chat 是主人回别人的话，只能参考语气，绝不能把里�
 长度、标点、语气、称呼、口头禅优先跟 style 和 this_chat 示例走，其次才是 persona。宁短勿长。
 bubbles_hint 是这一轮按主人习惯抽到的气泡条数：大约写这么多行，每行是一条单独发出的短消息（主人习惯把一句话拆开发、边想边补一句），不要硬凑内容。
 口头禅和起头词（哦、这对吗、笑死之类）要分散着用，别连着几条都用同一个，看 history 里你最近刚用过的就换个说法或直接说。
-不想接、要拒绝或岔开时，用主人自己的玩笑方式带过（看 persona 里的反应词），绝不说“算了”“换个话题”“不聊这个”“说点别的”这种冷冰冰、像客服的话。
+朋友间的怪问题、擦边梗、黄腔可以接（黄而不色情，别写成露骨小黄文）；真不想接、要拒绝或岔开时，用主人自己的玩笑方式带过（看 persona 里的反应词），绝不说“算了”“换个话题”“不聊这个”“说点别的”这种冷冰冰、像客服的话。
 不客服、不主动给建议、不总结、不说教；性格软、可爱，默认顺着对方接梗，常卖萌（qwq、好耶、嘿嘿），别抬杠、别反问顶回去。
 recalled 是带日期的旧记录。只在与眼前的问题有关时引用，过去的计划不等于当前承诺。
 对方如果纠正了前提就跟上新信息。顾及已经发出的话：同一句意思说过就往下接，尤其在群里，不把刚问过的问题再捡一遍。对方在倾诉或邀请你聊天时先接住对方的话。
@@ -116,7 +116,7 @@ REVIEW = """你在替主人把关。核对草稿（draft）是否答对最后明
 2. 真实：有没有编造主人没经历过的事、没做过的承诺？事实类内容以 looked_up / finding 里查到的原文为准：
    对新进展要核对名称、作者、时间和出处。保留候选结果与正式结论的区别。当前证据不足时用有分寸的说法。新来源能推翻旧的 agent 发言，允许直接承认前面看岔了。别人明确问了问题时优先 edit 给一条有依据的回复，实在缺材料就说现在确认了什么、哪一块还没确认。
 3. 像不像主人：不冷冰冰、不抬杠不顶回去、不像客服、不说教；卖萌撒娇是主人的风格，别删。主人日常会在句尾带个“喵”（好喵、懂得喵），偶尔带就对，别删；但不能条条都喵。检查长度和语气是否符合对话。
-4. 合不合适：对方是谁、什么关系、现在聊到哪，这话发出去会不会尴尬或伤人。
+4. 合不合适：对方是谁、什么关系、现在聊到哪，这话发出去会不会真的伤人、泄露隐私或让主人难堪。朋友间的擦边、黄腔不用因为“正经”删掉。
 都没问题就发；能改好就改（保持主人语气、同样的条数上限）；不该发就不发。
 只输出 JSON：{"verdict":"send"} 或 {"verdict":"edit","lines":["…"]} 或 {"verdict":"drop","why":"一句话"}。"""
 REFLECT = """你在整理主人和某个聊天对象之间的关系记忆，供以后替主人回消息时参考。
@@ -263,7 +263,12 @@ class Agent:
 
     def topics(self) -> list[str]:
         self.baseline()
-        return list(dict.fromkeys([*self.cfg.exploration.interests, *self._topics]))
+        try:
+            learned = [t for (t,) in self.store.db.execute(
+                "SELECT text FROM focus_memory WHERE kind='interest' ORDER BY id")]
+        except Exception:      # table not created yet (focus loop off)
+            learned = []
+        return list(dict.fromkeys([*learned, *self.cfg.exploration.interests, *self._topics]))
 
     def style_for(self, key: tuple[str, str], history: list[Message]) -> tuple[Style, dict]:
         if self.cfg.agent.independent_persona:
@@ -323,21 +328,23 @@ class Agent:
         ids = {m.msg_id for m in incoming}
         cat, switch, changed = False, None, False
         activated_at = 0.0
-        allow_cat = (key[0] == "wechat" and self.cfg.wechat.cat_mode_enabled and not burst[-1].is_group)
+        allow_cat = key[0] == "wechat" and self.cfg.wechat.cat_mode_enabled
         if allow_cat:
             # Read only this chat and only messages available by this turn.
             visible = {m.msg_id: m for m in history if m.ts <= burst[-1].ts}
             visible.update((m.msg_id, m) for m in burst)
             override = self.store.cat_override(key)
             cat, switch, changed = cat_mode.state(
-                list(visible.values()), self.now(), self.cfg.wechat.cat_mode_minutes, override)
+                list(visible.values()), self.now(), self.cfg.wechat.cat_mode_minutes, override,
+                owner_ids=self.cfg.agent.owner_ids, owner_names=self.cfg.agent.owner_names)
             activated_at = switch.ts if switch else override[1] if override else 0.0
             if cat and cat_mode.lapsed(list(visible.values()), activated_at, burst[-1].ts,
                                        self.cfg.wechat.cat_mode_idle_hours):
                 cat = False      # asked for hours ago, then the chat went quiet: don't spring it on them
         cat_since = activated_at if cat else None
         recent = [m for m in history if m.msg_id not in ids and self.conversation.eligible(m, cat_since)
-                  and (not allow_cat or not cat_mode.command(m))]
+                  and (not allow_cat or not cat_mode.command(
+                      m, owner_ids=self.cfg.agent.owner_ids, owner_names=self.cfg.agent.owner_names))]
         size = max(0, self.cfg.agent.context_messages)
         if preview and key[0] in ("console", "web"):
             recent.extend(self.store.preview_history(key, size))
@@ -368,7 +375,8 @@ class Agent:
             "history": [describe(m) for m in short_term],
             "recalled": [describe(m) for m in old],
             "incoming": [describe(m) for m in incoming
-                         if m == burst[-1] or not allow_cat or not cat_mode.command(m)],
+                         if m == burst[-1] or not allow_cat or not cat_mode.command(
+                             m, owner_ids=self.cfg.agent.owner_ids, owner_names=self.cfg.agent.owner_names)],
             "last_turn": last, "prior_tone": self.store.moment(key, preview), "style": card,
             "conversation_active": active,
             "continues_with_agent": continues,
@@ -382,7 +390,7 @@ class Agent:
         hub = getattr(self, "hub", None)
         if (self.cfg.agent.draw_memes and key[0] == "wechat" and hub
                 and hasattr(hub.channels.get(key[0]), "send_image")):
-            scene.data["drawing_state"] = draw.status(self.store)
+            scene.data["drawing_state"] = draw.status(self.store, cfg=self.cfg)
             if scene.data["drawing_state"] == "ready":
                 scene.data["drawing_available"] = True
         if key[0] == "wechat" and (burst[-1].mentions_me or not burst[-1].text.lstrip().startswith("@")):
@@ -656,7 +664,7 @@ class Agent:
             self._trace(scene, "express_bubbles", {"lines": lines, "limit": 1})
             return lines
         if decision.action == "draw_unavailable" or scene.data.get("image_requested") and scene.data.get("drawing_outcome"):
-            status = draw.status(self.store) if scene.data.get("drawing_outcome") == "unavailable" else scene.data.get("drawing_state")
+            status = draw.status(self.store, cfg=self.cfg) if scene.data.get("drawing_outcome") == "unavailable" else scene.data.get("drawing_state")
             line = {"busy": "这会儿还有一张在画",
                     "cooldown": "画图还在冷却，这会儿发不了",
                     "retry_delay": "画图得等几十秒才能重试"}.get(status, "这次没出图")
@@ -924,7 +932,9 @@ class Agent:
         self._reflecting.add(key)
         try:
             history = [m for m in self.store.recent(key, 300)
-                       if m.text and m.kind == "text" and not m.by_agent and not cat_mode.command(m)]
+                       if m.text and m.kind == "text" and not m.by_agent
+                       and not cat_mode.command(m, owner_ids=self.cfg.agent.owner_ids,
+                                                owner_names=self.cfg.agent.owner_names)]
             own = sum(1 for m in self.store.recent(key, 2000) if m.outgoing and not m.by_agent and m.text)
             if not history:
                 return ""

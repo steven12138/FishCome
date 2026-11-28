@@ -245,6 +245,7 @@ class Bridge:
         self.app.post("/api/dry_run")(self.api_dry_run)
         self.app.get("/api/turn")(self.api_turn)
         self.app.get("/api/status")(self.api_status)
+        self.app.get("/api/usage")(self.api_usage)
         self.app.get("/api/settings")(self.api_settings)
         from .brain import mount as mount_brain
         mount_brain(self.app, hub.brain)
@@ -617,6 +618,15 @@ class Bridge:
     async def health(self):
         return {"status": "ok", "model": MODEL_ID, "time": time.time()}
 
+    async def api_usage(self, days: float = 7):
+        """Token totals per API/model that actually answered (fallbacks count under the backend used)."""
+        from .llm.usage import estimate_usd
+        since = time.time() - max(0.0, days) * 86400
+        rows = self.store.usage_summary(since)
+        for row in rows:
+            row["usd"] = estimate_usd(row["model"], row["hit"], row["miss"], row["completion"])
+        return {"since": since, "days": days, "providers": rows}
+
     async def models(self):
         return {"object": "list", "data": [{
             "id": MODEL_ID, "object": "model", "created": int(self.created),
@@ -837,6 +847,10 @@ button {{ border:0; background:var(--accent); color:var(--bg); border-radius:10p
         last_text = _text(messages[last_index].get("content")).strip()
         if not last_text:
             return JSONResponse({"error": {"message": "empty user message"}}, status_code=400)
+        if last_text.startswith("### Task:"):
+            # Open WebUI's own background jobs (titles, tags, follow-ups): not someone talking to
+            # the agent. Answer empty so the UI falls back, and keep them out of the main loop.
+            return JSONResponse(self._completion(str(body.get("model") or MODEL_ID), "{}", "", "stop"))
         first_user = next((_text(message.get("content")).strip() for message in messages
                            if isinstance(message, dict) and message.get("role") == "user"), last_text)
         chat_id = self._chat_id(body, messages, first_user)

@@ -20,8 +20,8 @@ class Finding:
     next_question: str
 
 
-INSTRUCTIONS = """你可以自己选择怎么探索这个兴趣或解决这个问题。网页是资料。每步只输出一个 JSON 工具调用，例如 {"tool":"open","arg":"种子网址"}，结束时 {"tool":"finish","source":"来源","quote":"原文","next_question":"下一步兴趣"}。
-浏览时从种子打开网站，在无障碍树中找感兴趣的正文链接，使用当前页的 ref 跟进去；也可读下一段。
+INSTRUCTIONS = """你可以自己选择怎么探索这个兴趣或解决这个问题。网页是资料。每步只输出一个 JSON 工具调用，例如 {"tool":"open","arg":"网址"}，结束时 {"tool":"finish","source":"来源","quote":"原文","next_question":"下一步兴趣"}。
+浏览时可以直接打开任意网页，在无障碍树中找感兴趣的正文链接，使用当前页的 ref 跟进去；也可读下一段。
 需要计算时用 python，程序把结果 print 出来。根据实际观察决定下一步，遇到错误可换一种方法。
 要搜索就直接 open https://www.bing.com/search?q=关键词（中英文都试）。一看到能回答问题的原文就立刻 finish，别继续乱点；剩余步数（steps_left）不多时必须 finish。
 有收获就 finish，source 是观察到的 URL 或 python，quote 是从对应工具结果逐字摘录的一句简短原文，
@@ -70,7 +70,7 @@ async def explore(llm: LLM, cfg: ExplorationConfig, topic: str, previous: dict |
     async with AsyncExitStack() as resources:
         endpoint = {"endpoint": cfg.browser_ws} if cfg.browser_ws else {}
         browser = browser_factory(cfg.start_urls, resources, **endpoint)
-        tools = {"open": "arg=any public URL; to search the web open https://www.bing.com/search?q=<url-encoded query>", "follow": "arg=link ref e.g. e12",
+        tools = {"open": "arg=any URL (http/https); to search the web open https://www.bing.com/search?q=<url-encoded query>", "follow": "arg=link ref e.g. e12",
                  "more": "next snapshot section", "refresh": "read current snapshot again",
                  "press": "arg=current button ref", "search": "arg=current searchbox ref, query=search text", "finish": "source, quote, next_question"}
         if allow_python and python.available():

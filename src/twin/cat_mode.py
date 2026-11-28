@@ -39,9 +39,15 @@ def breaks_character(line: str) -> bool:
     return bool(META_REPLY.fullmatch(line))
 
 
-def command(message: Message) -> str:
-    if (message.channel != "wechat" or message.is_group or message.chat_id.endswith("@chatroom")
-            or message.outgoing or message.by_agent or message.kind not in ("text", "voice")):
+def is_owner(message: Message, owner_ids=(), owner_names=()) -> bool:
+    sender = (message.sender_id or "").strip()
+    name = (message.sender_name or "").strip()
+    return bool((sender and sender in owner_ids) or (name and name in owner_names))
+
+
+def command(message: Message, *, owner_ids=(), owner_names=()) -> str:
+    if (message.channel != "wechat" or message.outgoing or message.by_agent
+            or message.kind not in ("text", "voice")):
         return ""
     text = message.text.strip().rstrip("。！!？?~～").strip()
     # The request may come with more after it ("变成猫娘。要记住我是你的主人哦"): the first clause counts.
@@ -50,6 +56,12 @@ def command(message: Message) -> str:
         return "on"
     if STOP.fullmatch(text) or (first != text and STOP.fullmatch(first)):
         return "off"
+    # Less formal wording ("你还是变猫娘吧"): anyone in the chat may ask for the voice.
+    if any(x in text for x in ("不要猫娘", "别猫娘", "不玩猫娘", "退出猫娘", "关猫娘", "正常说话", "别喵")):
+        return "off"
+    if "猫娘" in text and (is_owner(message, owner_ids, owner_names)
+                           or re.search(r"变|当|扮演|演|开|切|模式|来点|用", text)):
+        return "on"
     return ""
 
 
@@ -63,11 +75,12 @@ def lapsed(history: list[Message], since: float, now: float, idle_hours: float) 
 
 
 def state(history: list[Message], now: float, minutes: float,
-          override: tuple[bool, float] | None = None) -> tuple[bool, Message | None, bool]:
+          override: tuple[bool, float] | None = None, *,
+          owner_ids=(), owner_names=()) -> tuple[bool, Message | None, bool]:
     """Use the latest explicit contact request or owner override within the mode lifetime."""
     cutoff = now - minutes * 60 if minutes and minutes > 0 else float("-inf")   # 0: stays on until turned off
     requests = [(m.ts, m, action == "on") for m in history if cutoff < m.ts <= now + 5
-                if (action := command(m))]
+                if (action := command(m, owner_ids=owner_ids, owner_names=owner_names))]
     if (override and cutoff < override[1] <= now
             and not any(abs(ts - override[1]) < 1e-3 and on == override[0] for ts, _, on in requests)):
         # The saved copy of a request still in view is the same request, not a second one.

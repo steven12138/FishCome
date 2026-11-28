@@ -53,10 +53,15 @@ recent 里 “主人” 说的话就是你自己刚说的：别接着自己的�
 
 def _candidates(hub, limit: int = 12) -> list[dict]:
     store = hub.agent.store
+    # On the agent's own account (self_identity set) everything it said is its own conversation;
+    # on the owner's account only the owner's hand-written lines show who the owner is close to.
+    own_account = bool(hub.agent.cfg.agent.self_identity.strip())
+    mine = "" if own_account else "AND NOT json_extract(payload,'$.by_agent') "
     rows = store.db.execute(
         "SELECT chat, count(*) AS own, max(ts) AS last FROM messages WHERE channel='wechat' "
-        "AND json_extract(payload,'$.outgoing') AND NOT json_extract(payload,'$.by_agent') "
+        "AND json_extract(payload,'$.outgoing') " + mine +
         "GROUP BY chat ORDER BY own DESC LIMIT 60").fetchall()
+    owners = set(hub.agent.cfg.agent.owner_ids)
     channel = hub.channels.get("wechat")
     out = []
     for chat, own, _ in rows:
@@ -71,17 +76,21 @@ def _candidates(hub, limit: int = 12) -> list[dict]:
         last = recent[-1]
         if not last.outgoing and time.time() - last.ts < 3 * 86400:
             continue  # they spoke last and recently: answering is the reply loop's job
-        owner_last = [m.text for m in recent if m.outgoing and not m.by_agent][-3:]
+        owner_last = [m.text for m in recent if m.outgoing and (own_account or not m.by_agent)][-3:]
         out.append({
             "index": len(out), "chat": chat, "title": last.chat_title or chat,
             "since_last_hours": round((time.time() - last.ts) / 3600, 1),
             "last_lines": [("agent" if m.by_agent else ("主人" if m.outgoing else "对方")) + ": " + m.text[:60] for m in recent[-6:]],
             "last_owner": owner_last,
-            "relationship": (store.impression(key) or {}).get("text", "")[:300],
+            "relationship": (("【主人】最亲近的人；" if chat in owners else "")
+                             + (store.impression(key) or {}).get("text", ""))[:300],
             "samples": owner_last,
         })
         if len(out) >= limit:
             break
+    out.sort(key=lambda c: c["chat"] not in owners)      # the closest person comes to mind first
+    for i, c in enumerate(out):
+        c["index"] = i
     return out
 
 
@@ -91,10 +100,16 @@ class Initiative:
         self.per_day = per_day
         self.sent: list[tuple[float, str]] = []
         self.log: list[dict] = []
+        self.last_thought = 0.0     # focus mode: when the urge last became a thought (not a send)
 
     def _note(self, reason: str, outcome: str, **extra):
         self.log.append({"ts": time.time(), "reason": reason, "outcome": outcome, **extra})
         del self.log[:-100]
+
+    def proactive_sent(self, chat: str):
+        """The main loop spoke first in a chat (nobody was waiting): one of today's initiatives."""
+        self.sent.append((time.time(), chat))
+        self._note("主循环主动开口", "发了", to=chat)
 
     def _allowed_today(self, chat: str | None = None) -> bool:
         day = time.time() - 86400
@@ -107,8 +122,12 @@ class Initiative:
         life = getattr(self.hub, "life", None)
         if life and life.resting:
             return
-        if self.hub.mind.queue:
+        focus = getattr(self.hub, "focus", None)
+        if focus is None and self.hub.mind.queue:
             return
+        if focus is not None and (focus.busy or any(focus.pending.values())
+                                  or time.time() - self.last_thought < 40 * 60):
+            return      # mid-conversation, or just thought about it: the urge waits
         if not self._allowed_today():
             self._note(reason, "今天主动发的够多了")
             return
@@ -116,18 +135,22 @@ class Initiative:
         if not candidates:
             self._note(reason, "没有合适的人")
             return
-        focus = getattr(self.hub, "focus", None)
         if focus is not None:
             # One person, one loop: the urge to reach out is a thought in the main loop.
+            # Only real sends count against the day (focus.reply records them via proactive_sent).
             people = []
             for c in candidates[:8]:
                 key = tuple(c["chat"]) if isinstance(c["chat"], (list, tuple)) else ("wechat", c["chat"])
                 people.append(f"- 「{c['title']}」(chat={focus.ids.of(key)})：{c.get('relationship', '')[:80]}"
                               f" 最近：{' / '.join(str(x) for x in (c.get('last_lines') or [])[-2:])[:120]}")
             seen = f"\n刚看到的：{json.dumps(finding, ensure_ascii=False)[:400]}" if finding else ""
-            focus.internal(f"{reason}。想想要不要主动找谁聊几句（没有想说的就不说，今天最多主动 {self.per_day} 次）{seen}\n"
+            today = len(self.sent)
+            focus.internal(f"{reason}。想想要不要主动找谁聊几句：分享刚看到/想到的、接上次没聊完的、"
+                           f"去办答应过的事，或者就是想找熟人说两句；没有想说的就不说"
+                           f"（今天已主动找过 {today} 次，最多 {self.per_day} 次）{seen}\n"
                            "可以找的人：\n" + "\n".join(people), None)
-            self.sent.append((time.time(), None))
+            self.last_thought = time.time()
+            self._note(reason, "想了想要不要找人（交给主循环）", candidates=[c["title"] for c in candidates][:6])
             return
         agent = self.hub.agent
         from .life import TracedLLM

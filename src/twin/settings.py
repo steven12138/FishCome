@@ -19,8 +19,8 @@ import tomli_w
 
 from .config import Config
 
-BACKENDS = ["deepseek", "codex_oauth", "codex_cli", "claude_cli", "anthropic", "openai_compat", "echo"]
-BACKEND_LABELS = {"deepseek": "DeepSeek API", "codex_oauth": "OpenAI（Codex / ChatGPT 登录）"}
+BACKENDS = ["deepseek", "codex_http", "codex_oauth", "codex_cli", "claude_cli", "anthropic", "openai_compat", "echo"]
+BACKEND_LABELS = {"deepseek": "DeepSeek API", "codex_http": "ChatGPT 订阅（Codex 登录，HTTP 直连）", "codex_oauth": "OpenAI（Codex / ChatGPT 登录）"}
 RHYTHM_DEFAULTS = {"quiet": 2.5, "active": 4.5, "cap": 10, "mentioned": 1, "followup": 4,
                    "latency": 1.5, "max_latency": 60, "max_gap": 5, "chars_per_second": 5}
 
@@ -51,13 +51,19 @@ SCHEMA: tuple[Section, ...] = (
     Section("agent", "Agent", (
         Field("dry_run", "bool", "预览模式（只生成预览，你批准后才发送）"),
         Field("owner_name", "str", "本人称呼", "群里别人怎么叫你；用于判断是不是在叫你"),
+        Field("owner_ids", "lines", "主人账号（wxid，一行一个）", "这些账号的指令优先执行；私聊和群里都认。"),
+        Field("owner_names", "lines", "主人昵称（一行一个）", "显示名会变，优先用 wxid；填群昵称也能认。"),
         Field("takeover_minutes", "float", "其他通道默认接管时长（分钟）", "会话可在接管时钟里单独设置。", min=0, max=1440),
         Field("context_messages", "int", "上下文消息数", "", min=4, max=200),
         Field("exemplars", "int", "检索示例数", "每轮给模型看几段你过去的真实回复", min=0, max=30),
         Field("persona", "text", "人设（persona）", "描述角色口吻，也可以补充账号本人的表达习惯。"),
         Field("web_access", "bool", "允许联网查资料", "微信里有人请它查资料时可以联网。配置了 DeepSeek 密钥时优先用 DeepSeek 搜索。"),
         Field("python_tools", "bool", "启用沙盒 Python", "执行小段计算程序。"),
-        Field("draw_memes", "bool", "偶尔画图玩梗", "使用本机 Codex 的 ChatGPT 登录。出图后间隔 30 分钟，每 24 小时最多四张。失败后可稍后重试。"),
+        Field("draw_memes", "bool", "偶尔画图玩梗", "使用本机 Codex 的 ChatGPT 登录。画过的图会存进表情包库，之后可以按心情复用。默认每天不限张数，只有 10 秒防抖和并发保护。"),
+        Field("never_sleeps", "bool", "不睡觉（一直醒着）", "生活活动不会选 sleep；可以 rest 短暂休息（不主动玩/浏览，但照回消息）；作息按北京时间。"),
+        Field("draw_cooldown_minutes", "float", "画图冷却（分钟）", "两次画图之间至少等多久；默认 0，不冷却；只保留 10 秒防抖。", min=0, max=1440),
+        Field("draw_daily_limit", "int", "每天最多几张", "每 24 小时最多生成几张；0 = 不限，默认不限。", min=0, max=1000),
+        Field("draw_retry_seconds", "float", "防抖等待（秒）", "刚画过/刚失败时，至少等多久再试；默认 10 秒。", min=0, max=600),
         Field("natural_replies", "bool", "聊天中多接一句", "私聊和正在聊的群话题放宽发言门槛。"),
     )),
     Section("wechat", "微信", (
@@ -68,11 +74,12 @@ SCHEMA: tuple[Section, ...] = (
         Field("blocklist", "lines", "忽略会话（一行一个）", "显示名或会话 ID"),
         Field("confirm_seconds", "float", "新消息等你决定（秒）",
               "接管台开着时，预览模式的私聊先等你选。超时交给 agent，设为 0 则直接处理。", min=0, max=300),
-        Field("cat_mode_enabled", "bool", "允许私聊开启猫娘模式", "对方明确说「开启猫娘模式」才生效。"),
+        Field("cat_mode_enabled", "bool", "允许聊天开启猫娘模式", "私聊和群聊都可以；对方明确说「变猫娘」之类才生效。"),
         Field("cat_mode_minutes", "float", "猫娘模式时长（分钟）", "到时自动回到平时的说话方式。",
               min=1, max=60),
         Field("owner_pause_seconds", "float", "微信默认接管时长（秒）", "手动接管和本人回复共用时钟。会话可单独设置。", min=0, max=3600),
         Field("focus_hold_minutes", "float", "微信在前台时暂停（分钟）", "", min=0, max=60),
+        Field("flood_guard", "bool", "限制群聊发言频率", "每 5 分钟每个聊天最多 8 条（私聊 6+对方条数），防止连续刷屏；关掉后不限制。"),
         Field("poll_seconds", "float", "轮询间隔（秒）", "", min=0.5, max=30),
         Field("backfill", "int", "首次导入历史条数", "", min=0, max=2000, restart=True),
         Field("max_chars", "int", "单条气泡上限（字）", "", min=1, max=150),
@@ -93,6 +100,10 @@ SCHEMA: tuple[Section, ...] = (
     )),
     Section("llm", "模型", (
         Field("backend", "select", "模型服务", "DeepSeek 用 DEEPSEEK_API_KEY。Codex OAuth 用本机的 ChatGPT 登录。", options=tuple(BACKENDS)),
+        Field("focus_backend", "select", "主循环模型（思考+写回复）",
+              "codex_http：用本机 Codex 的 ChatGPT 登录走订阅（不额外花钱），出错/额度用完自动切回 DeepSeek；deepseek：按量付费 API。改完需重启桥。",
+              options=("deepseek", "codex_http")),
+        Field("focus_model", "str", "主循环 Codex 模型", "留空用 gpt-5.6-luna。"),
         Field("deepseek_model", "str", "DeepSeek 模型", "V4.1 Flash 填 deepseek-flash。"),
         Field("codex_model", "str", "Codex OAuth 模型", "留空用 Codex CLI 默认模型，也可填账号支持的模型 ID。"),
         Field("model", "str", "其他后端模型名", "留空用对应后端默认值。"),

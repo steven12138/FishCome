@@ -48,6 +48,10 @@ class LLMConfig:
     fallback: list[str] = field(default_factory=list)  # backends tried in order if this one fails
     deepseek_model: str = "deepseek-flash"
     codex_model: str = ""  # empty = default from the installed Codex CLI
+    # The main loop (thinking + the writer): "deepseek" (paid API) or "codex_http" (ChatGPT
+    # subscription through the Codex login, DeepSeek as fallback).
+    focus_backend: str = "deepseek"
+    focus_model: str = ""         # codex_http model; empty = llm.model or gpt-5.6-luna
 
     @property
     def selected_model(self) -> str:
@@ -86,6 +90,7 @@ class WeChatConfig:
     cat_mode_idle_hours: float = 3  # ...but a chat quiet this long ends it (0: never)
     owner_pause_seconds: float = 30  # per-chat pause after a human sends a message
     focus_hold_minutes: float = 2  # WeChat in the foreground pauses the agent this long
+    flood_guard: bool = True       # cap how many messages the agent sends per chat per 5 min
     scope: str = "private"         # list: only reply_chats | private: every private chat | all: + groups
     sandbox_chat: str = "filehelper"  # native note-to-self messages exercise the configured reply path
     blocklist: list[str] = field(default_factory=list)  # never read or answer these (names or ids)
@@ -120,6 +125,9 @@ class AgentConfig:
     context_messages: int = 30
     exemplars: int = 8
     owner_name: str = "我"
+    self_identity: str = ""       # who the agent itself is (e.g. 大肥鱼); empty = speak as owner_name
+    owner_ids: list[str] = field(default_factory=list)    # the owner's account(s): obey them in any chat
+    owner_names: list[str] = field(default_factory=list)  # display-name fallback (ids are stable)
     persona: str = ""             # stable owner-provided traits and conversational preferences
     independent_persona: bool = False  # speak as the configured character instead of imitating the account owner
     natural_replies: bool = False  # give active conversations a less conservative reply threshold
@@ -131,6 +139,10 @@ class AgentConfig:
     web_access: bool = False      # let the agent look things up on the web in real chats
     python_tools: bool = False    # allow WeChat turns to execute code inside the Python sandbox
     draw_memes: bool = False      # use the logged-in Codex image tool for occasional WeChat replies
+    never_sleeps: bool = False    # this persona never sleeps; life picks only awake activities
+    draw_cooldown_minutes: float = 0.0   # no cooldown by default
+    draw_daily_limit: int = 0      # 0 = no daily cap
+    draw_retry_seconds: float = 10.0    # debounce after an attempt
     lookups: bool = False         # before deciding, let the model search history / other chats / memory / web
     self_review: bool = False     # the agent approves, edits or drops its own draft before sending
     core_loop: bool = False       # one agent handles each event with WeChat-as-tools (native tool calling)

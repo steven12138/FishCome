@@ -43,6 +43,9 @@ def site():
 async def test_real_accessibility_browser(site):
     async with AsyncExitStack() as stack:
         b = Browser([site], stack)
+        assert b.permitted("https://www.cars.com/")          # no host allowlist
+        assert b.permitted("http://192.168.1.10/")           # any http(s) target
+        assert not b.permitted("file:///etc/passwd")         # but not local files
         first = await b.visit(site)
         assert "Moon facts" in first["aria"]
         button = next(ref for ref, role in b.refs.items() if role == "button")

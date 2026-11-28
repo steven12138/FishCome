@@ -25,21 +25,45 @@ def _fn(name: str, description: str, properties: dict, required: list[str] | Non
 
 CHAT = {"type": "string", "description": "聊天编号，如 c1；不填就是当前打开的聊天"}
 
-REPLY = _fn("reply", "在一个聊天里发言（生成并发送真正给对方看的话）。", {
+REPLY = _fn("reply", "在一个聊天里发言；先想清社交行为，再把表达意图交给嘴。", {
     "chat": CHAT,
     "msg_id": {"type": "string", "description": "可选：要回应的那条消息的 msg_id；省略表示在这个聊天里主动说话"},
     "chat_anlyze": {"type": "string", "description": (
-        "用一段话（约 100-200 字）描述这个聊天现在的局面和你查到的关键事实：像转述一样梳理上文的核心逻辑，"
-        "写清是谁在跟谁说、聊到哪了、你要接的是哪句；提炼工具查到的事实结论（代码输出、搜索结果要写进来）；涉及没查过的事实就先 web_search 再 reply。"
-        "不要原文引用，不写回复原因，不构想具体怎么回。")},
+        "用一段话（约 100-200 字）描述局面和事实：谁在跟谁说、聊到哪、你要接的是哪句；"
+        "工具查到的事实结论写进来。只写局面/事实，不要写完整答案，不要构想说出口的话。")},
+    "other_intention": {"type": "string", "description": "对方想干什么：问问题 / 开玩笑 / 分享 / 求帮忙 / 只是说话…"},
+    "self_intention": {"type": "string", "description": "你自己此刻想干什么、什么态度：想认真答 / 只想接一句 / 觉得好笑 / 不想做 / 想逗他…"},
+    "speech_intention": {"type": "string", "description": "这句话想达到什么目的（不是内容）：回答核心 / 调侃回去 / 拒绝 / 换话题…"},
+    "dialogue_act": {"type": "string", "enum": ["answer", "partial_answer", "acknowledge", "reaction", "joke",
+                                                "tease", "disagree", "refuse", "self_disclosure", "topic_shift",
+                                                "defer", "silence"],
+                     "description": "你选择的对话行为；silence 不发消息（等同 wait）"},
+    "stance": {"type": "string", "description": "你的态度/情绪，一句话"},
+    "effort": {"type": "string", "enum": ["minimal", "low", "medium", "high"],
+               "description": "愿意为这次交流投入多少；minimal=只给一个自然反应"},
+    "cognitive_mode": {"type": "string", "enum": ["minimal", "acknowledge", "casual_question", "casual_statement",
+                                                   "discussion", "deliberate_answer", "silence"],
+                       "description": "认知投入模式；简单反应用 minimal/acknowledge，别每次都搞完整社交结构"},
+    "target_length": {"type": "string", "description": "目标长度：一个词 / 一句 / 1-2句 / 2-3句 / 长一点"},
+    "personal_knowledge": {"type": "string", "enum": ["not_applicable", "expert", "familiar", "partial",
+                                                      "heard_of", "unknown", "misunderstood"],
+                           "description": "你对这个话题的个人知识程度（不是模型知识）；社交闲聊填 not_applicable"},
+    "knowledge_topic": {"type": "string", "description": "可选：这个知识问题的话题名（用于查你的个人知识记忆）"},
+    "certainty": {"type": "string", "enum": ["sure", "think_so", "unsure", "no_idea"],
+                  "description": ("你对要说出口的事实/判断有多确定：亲眼见过、亲手算过、本来就熟才 sure；"
+                                  "看了一条消息、搜了一次、说法不一 → think_so 或 unsure；不要把没把握的事说成定论。"
+                                  "社交闲聊不用填")},
+    "interest": {"type": "string", "enum": ["low", "medium", "high"], "description": "你对这个话题的兴趣"},
+    "willingness_to_learn": {"type": "string", "enum": ["low", "medium", "high"],
+                             "description": "你现在想不想花力气学/查这个话题"},
     "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"],
-                    "description": "这次回复的篇幅：大家都说得很短时用简短表达；要解释复杂问题、贴代码或结果时用长回复"},
+                    "description": "篇幅兜底；优先听 target_length"},
     "content": {"type": "string", "description": "可选，只放必须一字不差发出的东西：代码、运行结果/报错原文、链接。普通的话不要放这里（会由你的嘴来说）"},
     "attach_emoji": {"type": "string", "description": "可选：再发一张表情包，写想表达的情绪或画面，例如“开心”“委屈捂脸”"},
     "after_reply": {"type": "string", "enum": ["continue", "wait"],
                     "description": "发完之后：wait（默认）结束本轮或按 wait_seconds 稍后再看；continue 继续思考和调用工具"},
     "wait_seconds": {"type": "integer", "description": "可选：after_reply=wait 时过多少秒再看一眼"},
-}, ["chat_anlyze"])
+}, ["chat_anlyze", "dialogue_act", "personal_knowledge"])
 
 WAIT = _fn("wait", "暂停思考，不发消息。不填 seconds 表示结束本轮、等新消息；填 seconds 表示过一会儿再看（新消息可能提前叫醒你）。",
            {"seconds": {"type": "integer", "description": "等待秒数"}})
@@ -78,13 +102,66 @@ PIP = _fn("pip_install", "给 Python 沙盒装包（只装现成 wheel，例如 
 PY_RESET = _fn("python_reset", "把 Python 沙盒重置成干净的（删掉装过的包）。\n适用：环境装坏了、包冲突。", {})
 
 DRAW = _fn("draw_meme", (
-    "画一张梗图直接发到这个聊天（限额：30 分钟最多一张，一天最多四张）。concept 一句话写清画面和笑点。\n"
-    "适用：有人明确想看你画；大家把一个梗聊出了具体画面、画出来会很好笑。\n不适用：普通聊天；只是提到“图”“图书馆”。"),
-    {"chat": CHAT, "concept": {"type": "string"}}, ["concept"])
+    "画一张新梗图直接发到这个聊天（10 秒防抖，每天不限）。群里轻松、有具体画面感、大家在接梗，"
+    "或有人提到画图/表情包时，可以主动考虑；不用等到明确要求，也不必证明比文字更好。\n"
+    "画过的图会存进你的表情包库，之后可以用 send_meme 复用；新梗、旧图不合适时才画新的。\n"
+    "普通感叹、知识问答、严肃事、只是提到“图”“图书馆”不画。why 写清接什么梗；工具会核查是否值得画。"),
+    {"chat": CHAT, "concept": {"type": "string"},
+     "why": {"type": "string", "description": "为什么非画不可：有人明确要图，还是画面本身是笑点/信息"},
+     "mood": {"type": "string", "description": "可选：这张图表达的心情/状态，如 开心、无语、累、馋、摆烂；方便以后按心情复用"},
+     "self_portrait": {"type": "boolean", "description": "只有画面主体是你自己/大肥鱼时才 true；画别的主题 false，不要硬加设定图"}},
+    ["concept"])
+SEND_IMAGE = _fn("send_image", (
+    "把本地已有的一张图再发一次到指定聊天，不用重新画。"
+    "path 用 draw_meme 返回的 path；不填 path / msg_id 就发最近生成的那张图。"
+    "只允许 data/media 下的图片。不要转别人的私聊照片到群里。"),
+    {"chat": CHAT, "path": {"type": "string", "description": "可选：图片路径（draw_meme 返回的 path）"},
+     "msg_id": {"type": "string", "description": "可选：某条图片消息的 msg_id"},
+     "caption": {"type": "string", "description": "可选：一句配文"}}, ["chat"])
+SEND_MEME = _fn("send_meme", (
+    "从你画过的表情包库里翻一张旧图发出去（不重新生成）。不填 id 就按 mood/query 或当前聊天挑一张；"
+    "适合偶尔表达心情、接梗，不用每轮都发，也别连续刷同一张。\n"
+    "想画新画面用 draw_meme；想发别人发来的表情/图片用 send_image。"), {
+    "chat": CHAT,
+    "id": {"type": "integer", "description": "可选：表情包编号（看状态里的表情包库）"},
+    "mood": {"type": "string", "description": "可选：想表达的心情/状态，如 开心、无语、累、馋、摆烂"},
+    "query": {"type": "string", "description": "可选：画面/梗的关键词，例如 瘫在键盘前、吃饭、被塞进箱子"},
+    "caption": {"type": "string", "description": "可选：一句配文；大多数时候不配"}}, ["chat"])
 
-NOTE_TODO = _fn("note_todo", "记下一件你用工具就能办、还没办完的事（比如去别的聊天问某人、查个东西回头告诉对方）。\n"
-                "不适用：只有主人本人能办的事（用 tell_owner）。", {"chat": CHAT, "text": {"type": "string"}}, ["text"])
-DONE_TODO = _fn("done_todo", "把状态里 open_threads 的一件事划掉。", {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
+NOTE_TODO = _fn("note_todo", (
+    "把你自己决定要做的意图记下来（一次性的任务、长期规矩、条件性打算）。写“我打算…”，不要复述对方原话。"
+    "chat=在哪个聊天做（不填=当前聊天，跨聊天也行）；做完用 done_todo。"), {
+    "text": {"type": "string", "description": "你自己的打算，一句话"},
+    "chat": CHAT,
+    "kind": {"type": "string", "enum": ["one_shot", "temporary", "long_term", "conditional"],
+             "description": "一次性 / 临时 / 长期规矩 / 条件性"},
+    "trigger": {"type": "string", "enum": ["manual", "time", "event", "session", "proactive"],
+                "description": "手动 / 到点 / 事件 / 打开会话 / 主动"},
+    "condition": {"type": "string", "description": "可选：结构化条件，如 {\"person\":\"XY\",\"contains\":\"…\"}"},
+    "due": {"type": "string", "description": "可选：30秒 / 5分钟 / 2小时 / 明天 或具体时间"},
+    "until": {"type": "string", "description": "可选：有效期，今天 / 这周 / 7天 / 一直"},
+    "priority": {"type": "number", "description": "1–5，默认 3"},
+    "person": {"type": "string", "description": "可选：目标人物（名字或 wxid）"}}, ["text"])
+DONE_TODO = _fn("done_todo", "完成一件自己的打算（open_threads 里的意图），并留下一条 Episode。",
+                {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
+NOTE_KNOWLEDGE = _fn("note_knowledge", (
+    "把你自己在这次交流里接触/学到的一个概念记到个人知识里（不是模型的全知）。"
+    "familiarity：unknown / heard_of / partial / familiar / expert / misunderstood；写清你理解到哪、来源是谁、兴趣和把握。"
+    "下次按这个水平说话，不要突然变专家。"), {
+    "topic": {"type": "string", "description": "概念/话题名"},
+    "familiarity": {"type": "string", "enum": ["unknown", "heard_of", "partial", "familiar", "expert",
+                                               "misunderstood"]},
+    "understanding": {"type": "string", "description": "你现在理解到什么程度（可以很浅）"},
+    "source": {"type": "string", "description": "从哪学的/谁解释的；http 链接也行"},
+    "source_msg": {"type": "string", "description": "可选：别人解释这个概念的那条消息 msg_id（不能是问题/寒暄）"},
+    "domain": {"type": "string", "description": "领域，可选"},
+    "interest": {"type": "number", "description": "0–1，你对它有多感兴趣"},
+    "confidence": {"type": "number", "description": "0–1，你对自己理解的把握"}}, ["topic"])
+POSTPONE_TODO = _fn("postpone_todo", "把一件打算推迟一会儿再做（重新考虑）。",
+                    {"id": {"type": "integer"}, "seconds": {"type": "number"},
+                     "why": {"type": "string"}}, ["id", "seconds"])
+CANCEL_TODO = _fn("cancel_todo", "取消一件打算（不做了、已经不需要了）。",
+                  {"id": {"type": "integer"}, "why": {"type": "string"}}, ["id"])
 TELL_OWNER = _fn("tell_owner", ("告诉主人本人：这事得他自己知道/处理（会弹通知）。\n"
                                 "适用：对方可能有危险、生病受伤、想不开；借钱转账要东西；认真的感情问题；要主人拍板的约定；对方生主人的气；"
                                 "只有主人本人能办的事。"), {
@@ -108,7 +185,7 @@ CATALOG: dict[str, dict] = {
                "words": "代码 程序 运行 执行 报错 计算 算 数学 方程 矩阵 特征值 统计 数据 乘 除 积分 python 脚本 函数"},
     "social": {"tools": ["list_chats", "open_chat", "search_messages"], "about": "看别的聊天、跨聊天搜消息、去别的聊天说话",
                "words": "别的聊天 群 问问 帮我问 转告 告诉 那边 搜 找 消息 聊天记录"},
-    "creative": {"tools": ["draw_meme"], "about": "画梗图", "words": "画 图 梗图 表情包 p图 画面"},
+    "creative": {"tools": ["draw_meme", "send_meme"], "about": "画梗图、翻旧表情包", "words": "画 图 梗图 表情包 p图 画面 表情 贴图"},
 }
 # Deeper tools: loaded by a real signal (python reported a missing module / broken env).
 DEEP = {"python_env": ["pip_install", "python_reset"]}
@@ -131,9 +208,12 @@ class Toolbox:
         self.cfg = loop.cfg
 
     ALL = {f["function"]["name"]: f for f in [REPLY, WAIT, CHAT_HISTORY, LIST_CHATS, OPEN_CHAT, SEARCH, WEB_SEARCH,
-                                                WEB_LOOKUP, PYTHON, PIP, PY_RESET, DRAW, NOTE_TODO, DONE_TODO,
-                                                TELL_OWNER, RECALL, DISCOVER]}
-    CORE = ["reply", "wait", "chat_history", "recall", "note_todo", "done_todo", "tell_owner", "discover_tools"]
+                                                WEB_LOOKUP, PYTHON, PIP, PY_RESET, DRAW, SEND_IMAGE, SEND_MEME,
+                                                NOTE_TODO, DONE_TODO,
+                                                POSTPONE_TODO, CANCEL_TODO, NOTE_KNOWLEDGE, TELL_OWNER, RECALL,
+                                                DISCOVER]}
+    CORE = ["reply", "wait", "chat_history", "recall", "note_todo", "done_todo", "postpone_todo", "cancel_todo",
+            "note_knowledge", "send_image", "tell_owner", "discover_tools"]
 
     def allowed(self) -> set[str]:
         """Tool policy (what may run at all) — separate from what is currently shown."""
@@ -146,13 +226,17 @@ class Toolbox:
         if self.cfg.agent.python_tools and python_tool.available():
             names |= {"python", "pip_install", "python_reset"}
         if self.cfg.agent.draw_memes:
-            names.add("draw_meme")
+            names |= {"draw_meme", "send_meme"}
         return names
 
     def specs(self, all_tools: bool = False) -> list[dict]:
         """Core tools + whatever this session opened with discover_tools (progressive disclosure)."""
         allowed = self.allowed()
         shown = list(self.CORE) + (["web_search"] if "web_search" in allowed else [])
+        if "draw_meme" in allowed:
+            shown.append("draw_meme")       # don't make drawing wait behind a capability switch
+        if "send_meme" in allowed:
+            shown.append("send_meme")       # reusing a drawing is just as immediate
         names = allowed if all_tools else [*shown, *self.loop.loaded_tools]
         return [self.ALL[n] for n in dict.fromkeys(names) if n in allowed and n in self.ALL]
 
@@ -297,38 +381,202 @@ class Toolbox:
         from ..tools import python as python_tool
         return {"output": await python_tool.reset()}
 
-    async def draw_meme(self, concept: str, chat: str = ""):
+    async def draw_meme(self, concept: str, why: str = "", self_portrait: bool = False, mood: str = "",
+                        chat: str = ""):
         from ..tools import draw
         key = self._key(chat)
-        job = draw.reserve(self.store)
+        state = draw.status(self.store, cfg=self.cfg)
+        if state != "ready":
+            reason = {"daily_limit": "今天的张数用完了",
+                      "retry_delay": "刚画过/刚失败，等几秒再试",
+                      "busy": "正在画上一张",
+                      "cooldown": f"冷却 {self.cfg.agent.draw_cooldown_minutes} 分钟"}.get(state, state)
+            return {"error": f"现在不能画（{reason}）"}
+        if not await draw.necessary(self.loop.llm, str(concept), str(why), self.store.recent(key, 8)):
+            return {"error": "现在没必要画：文字/表情更合适，或先确认对方真的想要图"}
+        job = draw.reserve(self.store, self.cfg)
         if job is None:
-            return {"error": f"现在不能画（{draw.status(self.store)}）：30 分钟最多一张，24 小时最多四张"}
+            return {"error": "现在不能画（刚好有别的画图任务/冷却中）"}
         try:
-            path = await asyncio.wait_for(draw.generate(self.cfg, str(concept)[:180]), 300)
+            path = await asyncio.wait_for(draw.generate(self.cfg, str(concept)[:180], bool(self_portrait)), 300)
         except Exception as error:
             draw.finish(self.store, job, False)
             return {"error": f"没画出来：{type(error).__name__}: {error}"[:300]}
         draw.finish(self.store, job, True)
+        try:
+            meme = self.loop.memory.remember_meme(path, str(concept)[:600], str(mood or ""), bool(self_portrait))
+        except Exception as error:
+            log.info("meme library skipped: %s", error)
+            meme = 0
         sent = await self.loop.send_image(key, str(path))
-        return {"result": sent, "path": str(path)}
+        return {"result": sent, "path": str(path), "meme": meme,
+                "hint": "以后想复用就用 send_meme(id=…)，不用重画"}
+
+    async def send_meme(self, chat: str, id: int = 0, mood: str = "", query: str = "", caption: str = ""):
+        """Send a picture from the meme library; never draw a new one here."""
+        from pathlib import Path
+        key = self._key(chat)
+        memory = getattr(self.loop, "memory", None)
+        if memory is None:
+            return {"error": "表情包库没打开"}
+        explicit = int(id or 0)
+        if explicit:
+            meme = memory.meme(explicit)
+            if meme is None:
+                return {"error": f"库里没有 #{explicit}", "memes": memory.memes(8)}
+        else:
+            explicit_cue = bool(str(mood or "").strip() or str(query or "").strip())
+            cue = " ".join(x for x in (str(mood or ""), str(query or "")) if x).strip()
+            if not cue:
+                recent = " ".join(m.text for m in self.store.recent(key, 6) if m.text)
+                cue = " ".join(x for x in (memory.mood_tags(), recent) if x).strip()
+            candidates = memory.meme_candidates(cue, 8)
+            if not candidates and cue:
+                # Nothing of my own fits: stickers other people sent are mine to reuse too.
+                sticker = await self._send_sticker(key, cue, str(caption or ""))
+                if sticker:
+                    return sticker
+            if not candidates and not explicit_cue:
+                candidates = memory.meme_candidates("", 8)   # nothing matches: just drop one old one
+            if not candidates:
+                available = memory.memes(8)
+                return {"error": "库里没有合适的表情包；想发新画面就 draw_meme",
+                        "memes": [{"id": m["id"], "mood": m["mood"], "concept": m["concept"][:120]}
+                                  for m in available]}
+            meme = candidates[0]
+        try:
+            image = Path(meme["path"]).resolve(strict=True)
+        except (OSError, RuntimeError):
+            return {"error": "这张图的文件不见了"}
+        root = (self.cfg.data_dir / "media").resolve()
+        try:
+            image.relative_to(root)
+        except ValueError:
+            return {"error": "这张图不在 data/media 里"}
+        if not image.is_file():
+            return {"error": "这张图的文件不见了"}
+        sent = await self.loop.send_image(key, str(image), str(caption or ""))
+        if sent == "sent":
+            memory.use_meme(meme["id"])
+        return {"result": sent, "id": meme["id"], "mood": meme["mood"],
+                "concept": meme["concept"][:160], "path": str(image)}
+
+    async def _send_sticker(self, key, cue: str, caption: str = "") -> dict | None:
+        """A collected sticker (received in some chat, described by vision) that fits the cue,
+        not one I sent in the last few hours."""
+        from . import emoji
+        recent = getattr(self.loop, "sticker_sent", {})
+        now = time.time()
+        for _ in range(3):
+            found = emoji.pick(self.store, self.cfg.data_dir / "media", cue)
+            if not found:
+                return None
+            path, description = found
+            if now - recent.get(path, 0) > 6 * 3600:
+                break
+        else:
+            return None
+        sent = await self.loop.send_image(key, path, caption)
+        if sent in ("sent", "preview"):
+            recent[path] = now
+            self.loop.sticker_sent = recent
+        return {"result": sent, "kind": "收藏的表情", "description": description[:120], "path": path}
+
+    async def send_image(self, chat: str, path: str = "", msg_id: str = "", caption: str = ""):
+        """Forward an existing picture (a generated image or a message's media) to a chat."""
+        from pathlib import Path
+        key = self._key(chat)
+        root = (self.cfg.data_dir / "media").resolve()
+        image = None
+        if path:
+            try:
+                image = Path(path).resolve(strict=True)
+            except (OSError, RuntimeError):
+                image = None
+        if image is None and msg_id:
+            found = None
+            for other in [key, *[c for c in self.store.chats() if c != key]]:
+                found = next((m for m in self.store.recent(other, 400)
+                              if m.msg_id == str(msg_id) and m.media), None)
+                if found:
+                    break
+            if found:
+                image = Path(found.media)
+        if image is None and not path and not msg_id:
+            generated = sorted((self.cfg.data_dir / "media").glob("generated_*.png"),
+                               key=lambda p: p.stat().st_mtime, reverse=True)
+            image = generated[0] if generated else None
+        if image is None:
+            return {"error": "找不到这张图：给 draw_meme 返回的 path，或图片消息的 msg_id"}
+        try:
+            image = image.resolve(strict=True)
+            image.relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            return {"error": "只能发 data/media 里的图片"}
+        if not image.is_file():
+            return {"error": "图片文件不存在"}
+        sent = await self.loop.send_image(key, str(image), str(caption or ""))
+        return {"result": sent, "path": str(image)}
 
     def _stream(self):
         return getattr(self.hub, "stream", None)
 
-    async def note_todo(self, text: str, chat: str = ""):
+    async def note_todo(self, text: str, chat: str = "", kind: str = "one_shot",
+                        trigger: str = "manual", condition: str = "", due: str = "",
+                        until: str = "", priority: float = 3, person: str = ""):
+        """The model accepted a request or made its own plan: persist the intention, not the request text."""
         stream = self._stream()
         if not stream or not str(text).strip():
             return {"error": "记不了"}
-        title = self._title(self._key(chat)) if chat else "自己"
-        return {"result": "记下了", "id": stream.promise(title, str(text))}
+        source_key = self.loop.current or ("", "")
+        target_key = self._key(chat) if chat else (
+            source_key if source_key not in (None, ("focus", "main")) else ("", ""))
+        if chat and not target_key:
+            return {"error": f"没有这个聊天编号：{chat}"}
+        recent = [m for m in self.store.recent(source_key, 20) if not m.outgoing] if source_key else []
+        source = recent[-1] if recent else None
+        if not person and target_key and not target_key[1].endswith("@chatroom"):
+            person = target_key[1]
+        due_ts = self._when(due) if due else None
+        if due_ts and trigger == "manual":
+            trigger = "time"
+        rule_id = stream.intend(
+            str(text), title=self._title(target_key) if target_key and target_key[1] else "自己",
+            source_key=source_key,
+            source_person=source.sender_id if source else "",
+            source_name=source.sender_name if source else "",
+            source_msg=source.msg_id if source else "",
+            target_key=target_key, target_person=str(person or ""), kind=kind, trigger=trigger,
+            condition=str(condition or ""), priority=float(priority or 3),
+            due_ts=due_ts, until_ts=self._when(until) if until else None)
+        if not rule_id:
+            return {"error": "这条打算是空的"}
+        return {"result": "记下了", "id": rule_id, "kind": kind, "trigger": trigger,
+                "target": self.loop.ids.of(target_key) if target_key and target_key[1] else ""}
 
     async def done_todo(self, id: int, how: str = ""):
         stream = self._stream()
         try:
-            ok = bool(stream) and stream.resolve(int(id), str(how or ""))
+            tid = int(id)
         except (TypeError, ValueError):
-            ok = False
-        return {"result": "划掉了"} if ok else {"error": "没有这件事"}
+            return {"error": "没有这件事"}
+        intention = stream.get(tid) if stream else None
+        ok = bool(stream) and stream.complete(tid, str(how or ""))
+        if ok and intention and getattr(self.loop, "mind", None):
+            self.loop.mind.add_episode(f"我办完了：{intention['text']}",
+                                       chat=intention.get("title") or "自己")
+            self.loop.mind.save()
+        return {"result": "办完了"} if ok else {"error": "没有这件事"}
+
+    async def note_knowledge(self, topic: str, familiarity: str = "partial", understanding: str = "",
+                             source: str = "", domain: str = "", interest=None, confidence=None,
+                             source_msg: str = ""):
+        if source_msg:
+            source = (source + f"（消息 {source_msg}）").strip()
+        topic = self.loop.memory.note_knowledge(
+            topic, familiarity=familiarity, understanding=understanding, source=source,
+            domain=domain, interest=interest, confidence=confidence)
+        return {"result": "记下了", "topic": topic} if topic else {"error": "要记哪个概念"}
 
     async def tell_owner(self, reason: str, chat: str = "", urgency: str = "low"):
         key = self._key(chat) if chat else ("focus", "main")
@@ -366,3 +614,50 @@ class Toolbox:
                     found.append({"topic": topic, "finding": json.loads(payload)})
             out["findings"] = found[:4]
         return out or {"error": "说说想回想什么（chat 或 query）"}
+
+    @staticmethod
+    def _when(value: str) -> float | None:
+        text = str(value or "").strip()
+        if not text or text in ("一直", "永远", "forever"):
+            return None
+        now = time.time()
+        local = time.localtime(now)
+        if text == "今天":
+            return time.mktime((local.tm_year, local.tm_mon, local.tm_mday, 23, 59, 59, 0, 0, -1))
+        if text == "明天":
+            return time.mktime((local.tm_year, local.tm_mon, local.tm_mday + 1, 9, 0, 0, 0, 0, -1))
+        if text == "这周":
+            return now + 7 * 86400
+        for suffix, scale in (("秒", 1), ("分钟", 60), ("小时", 3600), ("天", 86400)):
+            if text.endswith(suffix):
+                try:
+                    return now + float(text[:-len(suffix)]) * scale
+                except ValueError:
+                    return None
+        try:
+            hours, minutes = (int(x) for x in text.split(":"))
+            when = time.mktime((local.tm_year, local.tm_mon, local.tm_mday,
+                                hours, minutes, 0, 0, 0, -1))
+            return when if when > now else when + 86400
+        except (ValueError, OverflowError):
+            return None
+
+    async def postpone_todo(self, id: int, seconds: float = 600, why: str = ""):
+        stream = self._stream()
+        try:
+            tid = int(id)
+        except (TypeError, ValueError):
+            return {"error": "没有这件事"}
+        due = stream.postpone(tid, seconds, str(why or "")) if stream else None
+        if not due:
+            return {"error": "没有这件事"}
+        return {"result": f"推迟到 {time.strftime('%H:%M', time.localtime(due))}", "id": tid}
+
+    async def cancel_todo(self, id: int, why: str = ""):
+        stream = self._stream()
+        try:
+            tid = int(id)
+        except (TypeError, ValueError):
+            return {"error": "没有这件事"}
+        ok = bool(stream) and stream.cancel(tid, str(why or ""))
+        return {"result": "取消了", "id": tid} if ok else {"error": "没有这件事"}

@@ -59,13 +59,19 @@ def _backend(cfg: Config, backend: str, model: str, effort: str) -> LLM:
         case "codex_cli" | "codex_oauth":
             from .cli_backends import CodexCLI
             return CodexCLI(workdir, model, effort, c.timeout, oauth=backend == "codex_oauth")
+        case "codex_http":
+            from .codex_http import CodexHTTP
+            return CodexHTTP(model or c.codex_model or c.model, effort if effort != "none" else "low",
+                             min(c.timeout, 90.0) if c.timeout else 90.0)
         case "anthropic":
             from .api_backends import AnthropicAPI
             return AnthropicAPI(model, effort, c.max_tokens, cfg.secret("ANTHROPIC_API_KEY"))
         case "deepseek":
             from .api_backends import OpenAICompatAPI
-            return OpenAICompatAPI("https://api.deepseek.com", cfg.secret("DEEPSEEK_API_KEY"),
-                                   model or "deepseek-flash", c.max_tokens, c.timeout, "none")
+            llm = OpenAICompatAPI("https://api.deepseek.com", cfg.secret("DEEPSEEK_API_KEY"),
+                                  model or "deepseek-flash", c.max_tokens, c.timeout, "none")
+            llm.name = f"deepseek:{model or 'deepseek-flash'}"   # usage is reported per API, not transport
+            return llm
         case "openai_compat":
             from .api_backends import OpenAICompatAPI
             return OpenAICompatAPI(c.base_url, cfg.secret(c.api_key_env), model, c.max_tokens, c.timeout, effort)

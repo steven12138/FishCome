@@ -272,7 +272,7 @@ class SessionActor:
         store = self.agent.store
         if version != self.version or store.muted(key):
             return "interrupted"
-        if not concept.strip() or not self.agent.cfg.agent.draw_memes or (job := draw.reserve(store)) is None:
+        if not concept.strip() or not self.agent.cfg.agent.draw_memes or (job := draw.reserve(store, self.agent.cfg)) is None:
             return "unavailable"
         store.trace(self.active_turn, key, "tool", {"name": "draw_meme"})
         self.drawing = True

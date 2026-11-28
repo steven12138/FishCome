@@ -32,6 +32,7 @@ class FallbackLLM:
         self.name = backends[0].name
         self.last_used = self.name
         self.last_reasoning = ""
+        self.last_usage: dict = {}
         self.last_errors: list[str] = []
 
     async def complete(self, system: str, prompt: str) -> str:
@@ -56,6 +57,7 @@ class FallbackLLM:
             self.open_until.pop(i, None)
             self.last_used = backend.name
             self.last_reasoning = getattr(backend, "last_reasoning", "") or ""
+            self.last_usage = getattr(backend, "last_usage", {}) or {}
             self.last_errors = errors
             return text
         self.last_errors = errors
@@ -77,6 +79,7 @@ class FallbackLLM:
             return await self._complete(system, prompt, [message], start=1)
         self.last_used, self.last_errors = primary.name, []
         self.last_reasoning = getattr(primary, "last_reasoning", "") or ""
+        self.last_usage = getattr(primary, "last_usage", {}) or {}
         return text
 
     def supports_tools(self) -> bool:
@@ -98,5 +101,6 @@ class FallbackLLM:
                 continue
             self.last_used = backend.name
             self.last_reasoning = getattr(backend, "last_reasoning", "") or ""
+            self.last_usage = getattr(backend, "last_usage", {}) or {}
             return message
         raise LLMError(" | ".join(errors) or "no backend with tool calling available")

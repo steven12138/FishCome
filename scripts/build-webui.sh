@@ -3,7 +3,7 @@
 #
 #   scripts/build-webui.sh [SRC_DIR]     (default: ~/Documents/ddd/open-webui)
 #
-# Build an Open WebUI checkout that already contains the Twin source files.
+# Build the Twin fork of Open WebUI (branch `twin`: the console is developed directly in its source).
 # scripts/start-webui.sh serves its build using the installed Open WebUI backend.
 set -eu
 SRC="${1:-$HOME/Documents/ddd/open-webui}"

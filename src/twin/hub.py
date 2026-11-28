@@ -97,7 +97,9 @@ class Hub:
         if not channel.allows(message.chat_id):
             return
         self._hear(message)
-        if self.agent.cfg.wechat.cat_mode_enabled and (switch := cat_mode.command(message)):
+        if self.agent.cfg.wechat.cat_mode_enabled and (switch := cat_mode.command(
+                message, owner_ids=self.agent.cfg.agent.owner_ids,
+                owner_names=self.agent.cfg.agent.owner_names)):
             # Remember the contact's request itself, so the mode doesn't lapse when the
             # message scrolls out of the recent window.
             self.agent.store.set_cat_mode(message.key, switch == "on", ts=message.ts)

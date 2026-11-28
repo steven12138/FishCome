@@ -127,6 +127,7 @@ class MindContext:
         self.screen_text = ""
         self.memory = None          # focus.memory.Memory, set by the loop
         self.recalled: list[str] = []   # what came to mind when this screen was opened
+        self._facts_snapshot: list[Fact] | None = None   # fixed while one chat stays open; see relevant_facts
         self.load()
 
     # -- persistence --------------------------------------------------------------------
@@ -189,6 +190,7 @@ class MindContext:
             return
         if self.state.scratch:
             self.close_session()
+        self._facts_snapshot = None
         self.state.focus = list(key)
         if key == ("focus", "main"):
             self.screen_text = "[屏幕] 你没打开哪个聊天，拿着手机在想事情。"
@@ -278,8 +280,15 @@ class MindContext:
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
         self.state.scratch.append({"role": "tool", "tool_call_id": call_id, "content": text[:6000]})
 
+    def add_episode(self, text: str, chat: str = "自己", private: bool = False, ts: float | None = None):
+        """A completed intention leaves a small episode, so later recall can see it happened."""
+        text = " ".join(str(text or "").split())[:400]
+        if text:
+            self.state.episodes.append(Episode(ts or time.time(), chat or "自己", text, private))
+
     # -- end of a session: scratch → episode + facts (rule-based, no model call) -----------
     def close_session(self, title: str | None = None):
+        self._facts_snapshot = None       # a new session ranks facts fresh
         scratch = self.state.scratch
         if not scratch:
             return
@@ -395,8 +404,18 @@ class MindContext:
 
     # -- rendering --------------------------------------------------------------------------
     def relevant_facts(self) -> list[Fact]:
+        """Facts relevant to the open screen, fixed while this chat stays open.
+
+        Re-ranking on every request would rewrite the memory message between tool rounds and
+        between turns of one session, breaking the prompt prefix DeepSeek caches. Facts found by
+        this session's own tools already sit in the scratch tool results, so the block can wait
+        for the next session to include them.
+        """
+        if self._facts_snapshot is not None:
+            return self._facts_snapshot
         if not self.state.facts:
-            return []
+            self._facts_snapshot = []
+            return self._facts_snapshot
         probe = _grams(self.screen_text[-2000:] + " ".join(m.get("content", "")[-400:] for m in self.state.scratch[-4:]))
         scored = sorted(((sum((probe & _grams(f.topic + f.conclusion)).values()), f) for f in self.state.facts),
                         key=lambda x: (x[0], x[1].ts), reverse=True)
@@ -408,6 +427,7 @@ class MindContext:
             if used > self.FACT_BUDGET:
                 break
             out.append(fact)
+        self._facts_snapshot = out
         return out
 
     def memory_block(self, people: str) -> str:
@@ -421,6 +441,8 @@ class MindContext:
                 f"- {f.topic}：{f.conclusion}" + (f"（{f.source}）" if f.source else "") for f in facts))
         if self.memory is not None and (now := self.memory.self_now()):
             parts.append(f"[我最近的状况] {now}")
+        if self.memory is not None and (traits := self.memory.traits()):
+            parts.append("[我对自己慢慢有的认识（人设之上，经历里长出来的）]\n" + "\n".join(f"- {t}" for t in traits))
         if self.recalled:
             self.recalled = self.recalled[:self.RECALL_LIMIT]
             parts.append("[想起来的事（以前的，不一定和现在有关）]\n" + "\n".join(f"- {x}" for x in self.recalled))
@@ -436,15 +458,30 @@ class MindContext:
                 for e in self.state.episodes[-40:]))
         return "\n\n".join(parts) or "[记忆] （还没有）"
 
-    def wire(self, system: str, people: str, tail: str) -> list[dict]:
+    def wire(self, system: str, people: str, tail: str, image_parts: list[dict] | None = None) -> list[dict]:
+        """The request, stable modules first and the per-request tail last.
+
+        DeepSeek caches exact prompt prefixes (its prefix unit is persisted at the end of the user
+        input), so the memory/screen block must stay byte-identical across a turn's tool rounds.
+        The tail (clock, banners, activity) changes every request: as its own last message it does
+        not disturb the prefix; merged into the first user message it would break it on round one.
+
+        Images ride on that last message as native content blocks: they are the volatile part, so
+        the text prefix before them stays cacheable.
+        """
         out = [{"role": "system", "content": system},
                {"role": "user", "content": self.memory_block(people) + "\n\n" + (self.screen_text or "[屏幕] 没有打开的聊天")}]
+        base = len(out)
         for m in self.state.scratch:
             if out[-1]["role"] == "user" and m["role"] == "user":
                 out[-1] = {"role": "user", "content": out[-1]["content"] + "\n\n" + m["content"]}
             else:
                 out.append(dict(m))
-        if out[-1]["role"] == "user":
+        if image_parts:
+            out.append({"role": "user", "content": [{"type": "text", "text": tail}, *image_parts]})
+        elif out[-1]["role"] == "user" and len(out) > base:
+            # A scratch line of this round: the tail rides along, and the next round rebuilds the
+            # line from scratch unchanged, so everything before it is still a stable prefix.
             out[-1] = {"role": "user", "content": out[-1]["content"] + "\n\n" + tail}
         else:
             out.append({"role": "user", "content": tail})

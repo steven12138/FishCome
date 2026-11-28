@@ -1,12 +1,17 @@
 #!/bin/sh
 # One command for the whole Twin. No systemd, no systemd-run: plain background processes + pid files.
 #
-#   scripts/twin.sh start     start whatever isn't running
+#   scripts/twin.sh start     start whatever isn't running (never restarts what already runs)
+#   scripts/twin.sh reload    restart the bridge so edited src/ code takes effect (the usual dev action)
+#   scripts/twin.sh restart   stop, then start (all parts, or the one named)
 #   scripts/twin.sh stop      stop everything (waits for a reply in progress to finish, at most 60s)
-#   scripts/twin.sh restart   stop, then start
-#   scripts/twin.sh status    what's running, approval on/off, WeChat connected
+#   scripts/twin.sh status    what's running + a warning when src/ is newer than the running bridge
 #   scripts/twin.sh logs      follow the logs (Ctrl-C to quit)
-#   add "bridge", "webui", "browser" or "brain" (MaiBot, agent profile) to act on one part only, e.g. scripts/twin.sh restart bridge
+#   add "bridge", "webui", "browser" or "brain" (MaiBot, agent profile) to act on one part only:
+#   scripts/twin.sh reload bridge / restart webui / status bridge ...
+#
+# "start" deliberately does not restart a running bridge: after editing code run "reload".
+# status/start flag a bridge whose process is older than src/, so a forgotten restart is visible.
 #
 # Profiles:
 #   default              main profile: bridge 8766, console 3000, data in ./data
@@ -47,16 +52,37 @@ esac
 RUN="$DATA/run"
 LOGS="$DATA/logs"
 mkdir -p "$RUN" "$LOGS"
+[ "$PROFILE" = agent ] && ENTRY="scripts/agent.sh" || ENTRY="scripts/twin.sh"
 
 pids() {   # pids of one component: pid file first, then any stray match
     { [ -f "$RUN/$1.pid" ] && cat "$RUN/$1.pid"; pgrep -f "$2" || true; } 2>/dev/null |
         while read -r p; do [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "$p"; done | sort -u
 }
 
+code_time() {   # newest Python source of this repo (epoch seconds)
+    find "$ROOT/src" -name '*.py' -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1
+}
+
+started_at() {  # when the process started (epoch seconds)
+    elapsed="$(ps -o etimes= -p "$1" 2>/dev/null | tr -d ' ')"
+    [ -n "$elapsed" ] && echo $(( $(date +%s) - elapsed ))
+}
+
+stale_hint() {  # pid [quiet] — say when src/ changed after this process started
+    code="$(code_time)"; born="$(started_at "$1")"
+    [ -n "$code" ] && [ -n "$born" ] && [ "$code" -gt "$born" ] || return 0
+    echo "  ⚠ src 改动于 $(date -d "@$code" +%H:%M)，进程 $(date -d "@$born" +%H:%M) 启动：正在跑的还是旧代码，运行 $ENTRY reload 生效"
+}
+
 api() { curl -s -m 4 "http://127.0.0.1:$BRIDGE_PORT$1" 2>/dev/null || true; }
 
 start_bridge() {
-    if [ -n "$(pids bridge "$BRIDGE_PAT")" ]; then echo "微信桥：已在运行"; return; fi
+    if [ -n "$(pids bridge "$BRIDGE_PAT")" ]; then
+        echo "微信桥：已在运行"
+        # The bridge loads src/ at start: running "start" again after an edit keeps the old code.
+        for p in $(pids bridge "$BRIDGE_PAT"); do stale_hint "$p"; done
+        return
+    fi
     if [ "$PROFILE" = agent ]; then
         nohup "$ROOT/scripts/twin-sandbox.sh" >> "$LOGS/bridge.log" 2>&1 &
     else
@@ -138,6 +164,7 @@ status() {
     b="$(pids bridge "$BRIDGE_PAT" | tr '\n' ' ')"; w="$(pids webui "$WEBUI_PAT" | tr '\n' ' ')"
     [ "$PROFILE" = agent ] && echo "（小号 sandbox:agent）"
     if [ -n "$b" ]; then echo "微信桥：运行中 pid $b"; else echo "微信桥：没在运行"; fi
+    for p in $b; do stale_hint "$p"; done
     if [ -n "$w" ]; then echo "控制台：运行中 pid $w"; else echo "控制台：没在运行"; fi
     case " $PARTS " in *" browser "*)
         r="$(pids browser "$BROWSER_PAT" | tr '\n' ' ')"
@@ -176,9 +203,13 @@ case "${1:-status}" in
              has brain && stop_one brain "$BRAIN_PAT" "MaiBot"
              true ;;
     restart) "$0" stop "$WHAT"; "$0" start "$WHAT" ;;
+    reload)  # edited code: restart the bridge only, unless a part was named
+             if [ $# -ge 2 ]; then "$0" restart "$WHAT"; else "$0" restart bridge; fi ;;
     status)  status ;;
     logs)    set -- "$LOGS/bridge.log" "$LOGS/webui.log"
              case " $PARTS " in *" browser "*) set -- "$@" "$LOGS/browser.log" "$LOGS/brain.log" ;; esac
              exec tail -n 30 -F "$@" ;;
-    *)       echo "用法：[TWIN_PROFILE=agent] $0 start|stop|restart|status|logs [all|bridge|webui|browser]" >&2; exit 2 ;;
+    *)       echo "用法：[TWIN_PROFILE=agent] $0 start|reload|stop|restart|status|logs [all|bridge|webui|browser|brain]" >&2
+             echo "  改完 src/ 代码用 reload（默认只重启微信桥）；start 不会重启已在运行的进程" >&2
+             exit 2 ;;
 esac

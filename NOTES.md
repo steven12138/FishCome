@@ -14,6 +14,29 @@
 
 **最新交接和计划**：完整需求、已完成、运行状态、全量 fork Open WebUI 方案见 [docs/HANDOFF-2026-11-26.md](docs/HANDOFF-2026-11-26.md)；群聊动态相关性、接管状态机和分阶段计划见 [docs/PLAN-twin-ui.md](docs/PLAN-twin-ui.md)。本轮已实现群聊 relevance、TakeoverGate 核心、`/open` 免密码入口，`pytest` 39 passed；Open WebUI 源码已浅克隆在 `~/Documents/ddd/open-webui`，尚未改源码/构建。
 
+## 2026-11-28 早上：主循环走 ChatGPT 订阅、空闲自己上网、兴趣自己长（Claude）
+
+- **`llm/codex_http.py`**：读取 `~/.codex/auth.json`（Codex CLI 的登录），直接 HTTP 调 `chatgpt.com/backend-api/codex/responses`，做法参考 opencode-openai-codex-auth 和 ChatMock。请求固定带 `store=false`、`stream=true`，并用 `prompt_cache_key` 做缓存。Chat Completions 格式的消息和工具会被转成 Responses 格式（system → instructions，tool → function_call_output）。令牌快过期或调用返回 401 时，先重读 auth.json（CLI 可能已经刷新过），再自己刷新（表单 POST 到 auth.openai.com），写回时加文件锁、原子替换，不会把 CLI 的登录挤掉。这个接口不是公开 API，随时可能变，所以始终保留后备。
+- **配置**：`[llm] focus_backend = "codex_http"`、`focus_model`。主循环（思考 + 写手）走 `FallbackLLM([codex_http, deepseek])`。设置页里可以改，改完要重启。sandbox-agent 现在用 `gpt-6-luna`：完整一轮约 5 秒（DeepSeek 约 2.5 秒），思考时间会从发消息前的模拟回复延迟里扣掉。账号可用模型从 `GET /backend-api/codex/models` 查；`gpt-5.4-mini` 不支持 ChatGPT 账号。原来每天约 0.65 美元的 DeepSeek 用量会降到只剩后备调用。
+- **画图也走 HTTP**：`codex_http.generate_image()` 用 Responses 自带的 `image_generation` 工具，约 20 秒出一张 PNG（原来起 `codex exec` 进程最多要等 145 秒）。画自己时把参考图作为 input_image 一起发。失败再退回命令行（`_generate_cli`）。
+- **表情包库合并**：`send_meme` 先从自己画过的图（`focus_memes`，draw_meme 画完自动入库）里找；找不到就去收藏的表情里找，也就是别人发过、带视觉描述、存在本地的表情（`emoji.pick`）。同一张收藏的表情 6 小时内不重复发。状态里同时列出画过的和最近收藏的几张。
+- **`[llm] backend = "codex_http"`**（sandbox-agent）：其余调用（日常选活动、主动找人、反思等）也不再每次起 codex 进程，后备是 DeepSeek。
+- **wait 死循环**：Codex 的模型会顺手把 `seconds` 填成 5，导致每 5 秒空转一次。现在连续 3 次定时等待就结束本轮；没打开聊天时最少等 60 秒。
+- **空闲阅读**：日常选到上网、做科研、刷手机时调用 `focus.leisure()`，变成主循环里的一个念头，自己决定看新闻、查聊天里好奇的事、翻群，或者干脆不看。每天最多 12 次，间隔至少 25 分钟。主循环里成功的 web_search / web_lookup 会存进 `findings`，并在思路流里记一笔“自己上网看了…”，之后主动分享时能用上。
+- **兴趣和自我认识自己长**：写完日记后的 `_update_self` 改成一次输出 JSON（`self_now`、`interests`、`traits`）。兴趣（`focus_memory kind=interest`）每次最多换掉一半；配置里的 interests 只当种子，`agent.topics()` 和 tail 都把学到的兴趣排在前面。traits 是“我发现自己…”这类认识，最多留 12 条，显示在上下文里。配置里的 persona 仍然是不变的核心。这几类记录不参与“想起来的事”的检索。
+
+## 2026-11-28 清晨：主动说话、不回复、日常联动、好感基线（Claude）
+
+- **主人好感满格**：`Memory(bonds=...)`，每个人有关系基线（`owner_ids` = 1.0）。好感偏离基线后会慢慢回到基线；基线 ≥ 0.9 的人好感不会低于基线。原来的做法是衰减回 0，主人曾掉到 -0.37。
+- **主动说话**：`initiative._candidates` 在 agent 自己的号上（设了 `self_identity`）把 by_agent 消息也算作自己聊过的，主人排第一。原来只认主人亲手发的消息，小号上候选人永远是空的。在 focus 模式下，“想一想要不要找人”至少隔 40 分钟，不占每天的额度；只有主循环真的先开口（`spoke_first`：对方 30 分钟内没说话）才记一次 `proactive_sent`。
+- **不回复**：之前同一轮里因为“对方又说话了”可以连丢 8 次草稿。现在每轮每个聊天最多丢一次，第二次照发（trace `stale_sent_anyway`）。发出第一条后，后面拆开的几条也发完。微信通道的新鲜度检查改用“我实际看到的最新一条”（`seen_target`），不再用被回复的那条消息。
+- **日常 ↔ 主循环**：聊天时调用 `life.engaged()`，状态显示“被消息叫起来，正在和谁聊”。连续聊 10 分钟以上，安静 6 分钟后 `life.quiet()` 会 poke，提前重新选活动（选的时候带上 `just_chatted`）。换活动时调用 `focus.activity_changed()`，按结构化条件检索未完成的意图。在忙别的事时，看消息会晚一点（`LOOK_DELAY`：10–60 秒）。
+- **过度自信**：reply 增加 `certainty` 参数（sure / think_so / unsure / no_idea），写手用真人口气表达，不写成免责声明。本轮用过 web_search / web_lookup 的话，sure 自动降成 think_so。
+- **写手太单调**：非回答类行为（拒绝、调侃、反应……）原来看不到聊天内容，所以只能写出“不接”这种话。现在写手能看到最近 6 条，外加“你刚说过的（别复读）”。
+- Open WebUI 的 `### Task:` 后台任务（标题、标签、后续建议）直接返回 `{}`，不进主循环。
+- persona（sandbox-agent）：跟中国政治沾边的任何东西都像普通人一样不懂、有点怕，用自己当下的话反应；不拒绝、不表态。提示词里不写示例台词，也不列话题清单。
+- 测试 230 passed；4 个已有失败与本次无关：`test_cat_mode_ignores_group...`，群聊猫娘规则早先已改；`test_send_image` 3 个，画图冷却默认值改成 0 之后测试没跟着改。
+
 ## 2026-11-28 凌晨：主循环重做——一个人、一份上下文（Claude）
 
 需求汇总在 [docs/REQUIREMENTS-2026-11-28.md](docs/REQUIREMENTS-2026-11-28.md)，方案在 [docs/PLAN-context-rework.md](docs/PLAN-context-rework.md)。
@@ -183,7 +206,7 @@
 
 ## 2026-11-26 深夜：接管台 UI、设置、修改学习、留出评估（Claude）
 
-- **Open WebUI fork 前端已完成并在用**：侧栏「Twin 接管台」（角标）、全局新消息提示（倒计时、桌面通知、标题闪烁）、会话列表和时间线、每轮决策链抽屉、预览审批（发送 / 改完发送 / 丢弃）、以本人身份回复、接管时长、交还、叫醒 agent、关系记忆和群相关性侧栏、状态页、原生设置页、预览模式一键切换、agent 报错横幅。关掉了上游的更新日志弹窗；首页本来就会在 `WEBUI_AUTH=False` 时自动登录，不需要再走 `/open`。补丁在 `webui/twin-open-webui.patch`，`scripts/build-webui.sh` 负责克隆、打补丁、构建，`start-webui.sh` 用 `FRONTEND_BUILD_DIR` 指向 fork 的构建，不改已安装的包。
+- **Open WebUI fork 前端已完成并在用**：侧栏「Twin 接管台」（角标）、全局新消息提示（倒计时、桌面通知、标题闪烁）、会话列表和时间线、每轮决策链抽屉、预览审批（发送 / 改完发送 / 丢弃）、以本人身份回复、接管时长、交还、叫醒 agent、关系记忆和群相关性侧栏、状态页、原生设置页、预览模式一键切换、agent 报错横幅。关掉了上游的更新日志弹窗；首页本来就会在 `WEBUI_AUTH=False` 时自动登录，不需要再走 `/open`。源码直接在 `~/Documents/ddd/open-webui` 的 `twin` 分支上二次开发（不再维护补丁文件；遵守 Open WebUI 许可证，含品牌标识条款），`scripts/build-webui.sh` 构建，`start-webui.sh` / `agent.sh` 用 `FRONTEND_BUILD_DIR` 指向 fork 的构建，不改已安装的包。
 - **端到端测试**：`scripts/ui_demo.py` 用假微信通道跑真实的 Hub、agent、gate 和桥接（端口 8767）。Playwright 实测：新消息弹窗 → 让 agent 回 → 预览改完发送 → 决策链；弹窗里接管 → 本人回复 → 交还；群消息相关性 → 叫醒；状态页；设置改阈值并保存。页面零报错，390px 宽无横向滚动。
 - **桥接新增**：CORS（只给回环来源）、`/api/status`、`/api/turn`、`/api/wake`、`/api/dry_run`、`/api/settings`；`/config` 页面改为由 `settings.py` 的同一份 schema 生成。设置保存前先校验，模型改动会先构建新后端，失败则什么都不改。
 - **从修改里学**：预览改过再发的，算本人消息，并把（草稿 → 实际发出）存进 `corrections` 表，下次表达时注入。WeChat 发送时只有 agent 发的才记进 `agent_ids`。

@@ -392,11 +392,11 @@ def mount(app, brain: Brain):
         concept = str(body.get("concept") or "").strip()[:180]
         if not concept:
             return {"ok": False, "error": "concept is required"}
-        job = draw.reserve(brain.store)
+        job = draw.reserve(brain.store, brain.cfg)
         if job is None:
-            state = draw.status(brain.store)
+            state = draw.status(brain.store, cfg=brain.cfg)
             tool_event("draw", {"concept": concept}, error=f"额度：{state}")
-            return {"ok": False, "error": f"现在不能画（{state}）：30 分钟最多一张，24 小时最多四张"}
+            return {"ok": False, "error": f"现在不能画（{state}）：冷却 {brain.cfg.agent.draw_cooldown_minutes} 分钟，" + ("每天不限" if not brain.cfg.agent.draw_daily_limit else f"每天最多 {brain.cfg.agent.draw_daily_limit} 张")}
         try:
             path = await asyncio.wait_for(draw.generate(brain.cfg, concept), 300)
         except Exception as error:
@@ -436,8 +436,8 @@ def mount(app, brain: Brain):
             "loaded_tools": list(loop.loaded_tools),
             "attending": (loop.tools._title(loop.attending) if loop.attending and now < loop.attending_until else None),
             "attending_until": loop.attending_until if loop.attending and now < loop.attending_until else None,
-            "warmth": [{"person": p, "value": round(v * 0.5 ** ((now - t) / (3 * 86400)), 2)}
-                       for p, v, t in brain.store.db.execute("SELECT person, value, ts FROM focus_warmth ORDER BY ts DESC LIMIT 12")],
+            "warmth": [{"person": p, "value": round(loop.memory.warmth(p), 2)}
+                       for (p,) in brain.store.db.execute("SELECT person FROM focus_warmth ORDER BY ts DESC LIMIT 12")],
             "mood": round(loop.memory.mood(), 3), "mood_words": loop.memory.mood_words(),
             "pending": [{"chat": list(k), "title": (v[-1].chat_title or k[1]) if v else k[1], "count": len(v),
                          "due_in": round((loop.debouncers[k].deadline or now) - now, 1) if k in loop.debouncers else None}

@@ -172,7 +172,16 @@ async def run(args):
         model_field = {"deepseek": "deepseek_model", "codex_oauth": "codex_model"}.get(cfg.llm.backend, "model")
         setattr(cfg.llm, model_field, args.model)
     store = Store(cfg.data_dir / "messages.sqlite3")
-    agent = Agent(cfg, store, build_llm(cfg))
+    if args.command == "usage":
+        from .llm.usage import format_usage
+        try:
+            since = time.time() - args.days * 86400
+            print(format_usage(store.usage_summary(since), since))
+        finally:
+            store.db.close()
+        return
+    from .llm.usage import MeteredLLM
+    agent = Agent(cfg, store, MeteredLLM(build_llm(cfg), store, kind="agent"))
     if args.command == "style-eval":
         from .style_eval import run as style_eval
         out = cfg.data_dir / f"style-eval-{int(time.time())}.json"
@@ -317,7 +326,7 @@ def main():
     parser = argparse.ArgumentParser(prog="twin")
     parser.add_argument("command", choices=["console", "telegram", "telegram-login", "wechat",
                                             "wechat-check", "wechat-send", "wechat-style", "wechat-keys", "import-wechat-db",
-                                            "web", "api", "explore", "remember", "style-eval",
+                                            "web", "api", "explore", "remember", "style-eval", "usage",
                                             "import-wechat", "import-telegram"])
     parser.add_argument("--root", type=Path, help="directory containing config.toml and .env")
     parser.add_argument("--backend", help="override llm.backend for this run")
@@ -341,6 +350,7 @@ def main():
     parser.add_argument("--moments", type=int, default=6, help="style-eval: held-out replies per chat")
     parser.add_argument("--ablate", action="store_true", help="style-eval: also run without style memory")
     parser.add_argument("--limit", type=int, default=20, help="style-eval: total held-out replies")
+    parser.add_argument("--days", type=float, default=7, help="usage: how many days back to total")
     args = parser.parse_args()
     if args.trace:
         logging.basicConfig(level=logging.WARNING)

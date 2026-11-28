@@ -70,6 +70,7 @@ class Pair:
     chat: tuple[str, str]
     latency: float
     active: bool
+    context: str = ""
 
 
 @dataclass
@@ -126,7 +127,10 @@ class Style:
                     style.latencies.append(gap)
                     if active:
                         style.active_latencies.append(gap)
-                    style.pairs.append(Pair(" ".join(m.text for m in previous), texts, key, gap, active))
+                    before = bursts[i-2] if i >= 2 else []
+                    context = " ".join(m.text for m in before[-3:] if m.text and m.key == key)
+                    style.pairs.append(Pair(" ".join(m.text for m in previous), texts, key, gap, active,
+                                            context=context))
             last_owner[key] = own[-1].ts
         style.contact_samples = len(style.own)
         return style
@@ -192,7 +196,7 @@ class Style:
         query = grams(text)
         if not count or not query or not self.pairs:
             return []
-        documents = [grams(p.incoming) for p in self.pairs]
+        documents = [grams(p.incoming + " " + p.context) for p in self.pairs]
         df = Counter(term for doc in documents for term in doc)
         average = max(1, sum(doc.total() for doc in documents) / len(documents))
         ranked = []
@@ -205,7 +209,9 @@ class Style:
             same = chat is None or pair.chat == chat
             ranked.append((score * (1.6 if same else 1.0), i, pair, same))
         ranked.sort(key=lambda r: (r[0], r[1]), reverse=True)
-        return [{"incoming": p.incoming[:240] if same else "", "owner": [s[:200] for s in p.reply[:4]],
+        return [{"incoming": p.incoming[:240] if same else "",
+                 "context": p.context[:160] if same else "",
+                 "owner": [s[:200] for s in p.reply[:4]],
                  "chat": "this_chat" if same else "other_chat"}
                 for _, _, p, same in ranked[:max(0, count)]]
 

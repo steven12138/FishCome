@@ -24,6 +24,7 @@ import math
 import re
 import time
 from collections import Counter
+from pathlib import Path
 
 log = logging.getLogger(__name__)
 
@@ -31,15 +32,20 @@ PROFILE_PROMPT = """你在给自己记一个人的小档案（只给自己看）
 这个人是谁（称呼、身份、和我的关系）、ta 在意/喜欢什么、最近在忙什么、说话习惯、和我之间的梗或约定。
 只写聊天里有依据的事，区分 ta 的玩笑和真事；旧档案里过时的信息改掉。只输出档案正文。"""
 
-SELF_PROMPT = """根据你最近几篇日记，用第一人称写 2-3 句“我最近的状况”：最近在忙什么、心情和状态怎么样、在惦记什么事。
-只写日记里有的，口语，别写成简介。只输出正文。"""
+SELF_PROMPT = """你是这个人自己。根据最近几篇日记、最近自己看过的东西和当前的兴趣/自我认识，慢慢更新“现在的我”。
+只输出 JSON：
+{"self_now": "第一人称 2-3 句我最近的状况：在忙什么、状态怎么样、惦记什么（只写日记里有的，口语）",
+ "interests": ["现在真正感兴趣、会想主动去看的东西，3-8 个短词组"],
+ "traits": ["最近对自己的新发现（0-2 条，第一人称一句话，只写日记里反复出现、确实成立的）"]}
+interests：一直感兴趣的继续留着；最近反复聊到/主动去看的可以加进来；很久没碰、明显没兴趣了的就去掉。别一次换掉一大半，人的兴趣是慢慢变的。
+traits 不是人设简介，是“我发现自己…”这种慢慢积累的认识；没有就给空数组。不要编日记里没有的东西。"""
 
 REFLECT_PROMPT = """你是这个人自己，现在空下来了，回顾一下刚才这段时间（材料是你自己的记录）。
 用第一人称、口语、像随手记的日记写 3-6 句：发生了什么、和谁聊了什么、自己的感受、还有什么没办完或者想接着做的。
 不要编材料里没有的事。只输出日记正文。"""
 
 WARM = re.compile(r"可爱|喜欢你|好棒|厉害|谢谢|爱你|好耶|哈哈|笑死|贴贴|么么|抱抱|真好|太强")
-COLD = re.compile(r"滚|烦死|傻[逼b]|闭嘴|无语|没情商|讨厌你|有病|恶心|别烦")
+COLD = re.compile(r"滚|傻[逼b]|闭嘴|讨厌你|有病|恶心|别烦")
 
 
 def _grams(text: str) -> Counter:
@@ -56,9 +62,12 @@ def _relevance(cue: Counter, text: str) -> float:
 
 
 class Memory:
-    def __init__(self, store, llm):
+    def __init__(self, store, llm, bonds: dict[str, float] | None = None):
         self.store = store
         self.llm = llm
+        # Standing relationship per person (owner = 1.0): warmth drifts back to it, never below it
+        # for the closest bonds. A rough word from the owner does not make it a stranger.
+        self.bonds: dict[str, float] = dict(bonds or {})
         with store.db:
             store.db.executescript("""
                 CREATE TABLE IF NOT EXISTS focus_memory (
@@ -68,6 +77,16 @@ class Memory:
                     person TEXT PRIMARY KEY, name TEXT, profile TEXT, updated REAL, through REAL);
                 CREATE TABLE IF NOT EXISTS focus_mood (id INTEGER PRIMARY KEY, value REAL, ts REAL);
                 CREATE TABLE IF NOT EXISTS focus_warmth (person TEXT PRIMARY KEY, value REAL, ts REAL);
+                CREATE TABLE IF NOT EXISTS focus_knowledge (
+                    topic TEXT PRIMARY KEY, domain TEXT DEFAULT '', familiarity TEXT DEFAULT 'unknown',
+                    understanding TEXT DEFAULT '', source TEXT DEFAULT '', confidence REAL DEFAULT 0.3,
+                    interest REAL DEFAULT 0.3, encounters INTEGER DEFAULT 0,
+                    last_encountered REAL, updated REAL);
+                CREATE TABLE IF NOT EXISTS focus_memes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL,
+                    concept TEXT DEFAULT '', mood TEXT DEFAULT '', self_portrait INTEGER DEFAULT 0,
+                    created REAL, last_used REAL DEFAULT 0, uses INTEGER DEFAULT 0, source TEXT DEFAULT '');
+                CREATE INDEX IF NOT EXISTS focus_memes_used ON focus_memes(last_used);
             """)
         self._migrate()
         self._tasks: set[asyncio.Task] = set()
@@ -85,6 +104,7 @@ class Memory:
             self.store.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS focus_memory_source ON focus_memory(source) "
                                   "WHERE source IS NOT NULL")
             self.store.db.execute("CREATE TABLE IF NOT EXISTS focus_migrations (id TEXT PRIMARY KEY, done REAL)")
+        self._seed_memes()
 
     def begin_session(self):
         """Each look at a chat may strengthen a memory once (no double reinforcement)."""
@@ -151,6 +171,186 @@ class Memory:
                  chat_key, int(private), json.dumps(person_ids or [])))
         return cur.lastrowid
 
+    # -- personal knowledge: sparse, dyadic, learned through encounters ---------------------------
+    KNOW_FAMILIARITY = {"expert", "familiar", "partial", "heard_of", "unknown", "misunderstood"}
+
+    @staticmethod
+    def _unit(value, default: float) -> float:
+        try:
+            return max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            return default
+
+    def note_knowledge(self, topic: str, familiarity: str = "partial", understanding: str = "",
+                       source: str = "", interest=None, confidence=None, domain: str = "") -> str:
+        """The agent's own knowledge, not the base model's. A topic's level only moves through
+        encounters: heard_of → partial → familiar → expert, and can stay unknown."""
+        topic = " ".join(str(topic or "").split())[:80]
+        if not topic:
+            return ""
+        familiarity = familiarity if familiarity in self.KNOW_FAMILIARITY else "partial"
+        understanding = " ".join(str(understanding or "").split())[:400]
+        source = " ".join(str(source or "").split())[:120]
+        domain = " ".join(str(domain or "").split())[:80]
+        now = time.time()
+        row = self.store.db.execute(
+            "SELECT domain, familiarity, understanding, source, interest, confidence FROM focus_knowledge WHERE topic=?",
+            (topic,)).fetchone()
+        if not row and familiarity in {"familiar", "expert"} and not any(
+                marker in source for marker in ("本来", "专业", "教育", "长期", "persona", "学过")):
+            familiarity = "partial"     # one encounter cannot create expertise out of nothing
+        if row:
+            old = dict(zip(("domain", "familiarity", "understanding", "source", "interest", "confidence"), row))
+            with self.store.db:
+                self.store.db.execute(
+                    "UPDATE focus_knowledge SET domain=?, familiarity=?, understanding=?, source=?, "
+                    "interest=?, confidence=?, encounters=encounters+1, last_encountered=?, updated=? WHERE topic=?",
+                    (domain or old["domain"], familiarity, understanding or old["understanding"],
+                     source or old["source"], self._unit(interest, old["interest"]),
+                     self._unit(confidence, old["confidence"]), now, now, topic))
+        else:
+            with self.store.db:
+                self.store.db.execute(
+                    "INSERT INTO focus_knowledge (topic, domain, familiarity, understanding, source, confidence, "
+                    "interest, encounters, last_encountered, updated) VALUES (?,?,?,?,?,?,?,1,?,?)",
+                    (topic, domain, familiarity, understanding, source,
+                     self._unit(confidence, 0.3), self._unit(interest, 0.3), now, now))
+        return topic
+
+    def knowledge_for(self, text: str, limit: int = 4) -> list[dict]:
+        """Sparse lexical retrieval over personal knowledge (not embeddings, not the model's memory)."""
+        cue = _grams(text or "")
+        if not cue:
+            return []
+        rows = self.store.db.execute(
+            "SELECT topic, domain, familiarity, understanding, source, confidence, interest, encounters, "
+            "last_encountered FROM focus_knowledge ORDER BY last_encountered DESC LIMIT 200").fetchall()
+        scored = []
+        for row in rows:
+            topic, domain, familiarity, understanding, source, confidence, interest, encounters, seen = row
+            score = sum((cue & _grams(" ".join((topic, domain, understanding)))).values())
+            if score >= 2:
+                scored.append((score, row))
+        scored.sort(key=lambda item: (item[0], item[1][8] or 0), reverse=True)
+        out = []
+        for _, (topic, domain, familiarity, understanding, source, confidence, interest, encounters, seen) in scored[:limit]:
+            out.append({"topic": topic, "domain": domain, "familiarity": familiarity,
+                        "understanding": understanding, "source": source, "confidence": confidence,
+                        "interest": interest, "encounters": encounters, "last_encountered": seen})
+        return out
+
+    # -- memes: pictures I drew, kept for a later mood -------------------------------
+    MEME_SEED = "focus_memes_seed_v1"
+
+    @staticmethod
+    def _mood_tag(text: str) -> str:
+        for word in ("开心", "无语", "累", "烦", "馋", "委屈", "生气", "害羞", "困", "得意", "震惊", "难过",
+                     "尴尬", "兴奋", "摆烂"):
+            if word in (text or ""):
+                return word
+        return ""
+
+    def _seed_memes(self) -> int:
+        """Bring pictures drawn before the library existed in from the tool traces."""
+        if self.store.db.execute("SELECT 1 FROM focus_migrations WHERE id=?", (self.MEME_SEED,)).fetchone():
+            return 0
+        rows = self.store.db.execute(
+            "SELECT payload FROM traces WHERE stage='tool' AND payload LIKE '%\"draw_meme\"%' ORDER BY ts").fetchall()
+        media = (self.store.path.parent / "media").resolve()
+        added = 0
+        for (payload,) in rows:
+            try:
+                data = json.loads(payload)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("tool") != "draw_meme":
+                continue
+            result = data.get("result") if isinstance(data.get("result"), dict) else {}
+            path = str(result.get("path") or "")
+            if not path:
+                continue
+            try:
+                image = Path(path).resolve(strict=True)
+                image.relative_to(media)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            args = data.get("args") if isinstance(data.get("args"), dict) else {}
+            concept = str(args.get("concept") or "")[:600]
+            with self.store.db:
+                cur = self.store.db.execute(
+                    "INSERT OR IGNORE INTO focus_memes (path, concept, mood, self_portrait, created, source) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (str(image), concept, str(args.get("mood") or self._mood_tag(concept)),
+                     int(bool(args.get("self_portrait"))), image.stat().st_mtime, "trace"))
+                added += max(0, cur.rowcount)
+        with self.store.db:
+            self.store.db.execute("INSERT OR REPLACE INTO focus_migrations (id, done) VALUES (?, ?)",
+                                  (self.MEME_SEED, time.time()))
+        if added:
+            log.info("focus: recovered %d memes from traces", added)
+        return added
+
+    def remember_meme(self, path, concept: str = "", mood: str = "", self_portrait: bool = False) -> int:
+        """Keep a drawn picture so a later mood can reuse it instead of drawing again."""
+        image = Path(path).resolve()
+        media = (self.store.path.parent / "media").resolve()
+        image.relative_to(media)
+        mood = (mood or self._mood_tag(concept)).strip()[:40]
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO focus_memes (path, concept, mood, self_portrait, created, source) "
+                "VALUES (?,?,?,?,?,'draw') ON CONFLICT(path) DO UPDATE SET "
+                "concept=excluded.concept, mood=excluded.mood, self_portrait=excluded.self_portrait",
+                (str(image), (concept or "")[:600], mood, int(bool(self_portrait)), time.time()))
+            row = self.store.db.execute("SELECT id FROM focus_memes WHERE path=?", (str(image),)).fetchone()
+        return row[0] if row else 0
+
+    def _meme_rows(self) -> list[dict]:
+        rows = self.store.db.execute(
+            "SELECT id, path, concept, mood, self_portrait, created, last_used, uses "
+            "FROM focus_memes ORDER BY last_used ASC, created DESC LIMIT 200").fetchall()
+        out = []
+        for meme_id, path, concept, mood, portrait, created, used, uses in rows:
+            image = Path(path)
+            if not image.is_file():
+                continue
+            out.append({"id": meme_id, "path": path, "concept": concept or "", "mood": mood or "",
+                        "self_portrait": bool(portrait), "created": created or 0,
+                        "last_used": used or 0, "uses": uses or 0})
+        return out
+
+    def memes(self, limit: int = 10, query: str = "") -> list[dict]:
+        """Least-recently-used first; with a cue, best lexical match first."""
+        found = self._meme_rows()
+        cue = _grams(query or "")
+        needle = (query or "").strip()
+        if cue or needle:
+            for meme in found:
+                text = " ".join((meme["concept"], meme["mood"]))
+                meme["score"] = sum((cue & _grams(text)).values())
+                if needle and needle in text:
+                    meme["score"] += 3
+                if meme["mood"] and meme["mood"] in needle:
+                    meme["score"] += 3
+            found = [m for m in found if m.get("score", 0) > 0]
+            found.sort(key=lambda m: (m["score"], -m["last_used"]), reverse=True)
+        return found[:max(1, limit)]
+
+    def meme(self, meme_id: int) -> dict | None:
+        return next((m for m in self._meme_rows() if m["id"] == meme_id), None)
+
+    def use_meme(self, meme_id: int):
+        with self.store.db:
+            self.store.db.execute("UPDATE focus_memes SET uses=uses+1, last_used=? WHERE id=?",
+                                  (time.time(), meme_id))
+
+    def meme_candidates(self, query: str = "", limit: int = 8, rest: float = 6 * 3600) -> list[dict]:
+        """Auto-pick fresh stickers first; after enough rest, even a well-used one comes back."""
+        found = self.memes(limit=50, query=query)
+        cutoff = time.time() - rest
+        fresh = [m for m in found if m["last_used"] < cutoff]
+        return (fresh or found)[:max(1, limit)]
+
     @staticmethod
     def importance(text: str, actions: list[str]) -> float:
         """1–10, the way a person would weigh it: did I do something, promise, feel, get alarmed."""
@@ -212,7 +412,8 @@ class Memory:
         now = time.time()
         people = set(person_ids)
         rows = [r for r in self.store.db.execute(
-            f"SELECT {self.COLS} FROM focus_memory WHERE ts < ? ORDER BY ts DESC LIMIT 600", (exclude_after,))
+            f"SELECT {self.COLS} FROM focus_memory WHERE ts < ? AND kind NOT IN ('interest','trait','self_now') "
+            "ORDER BY ts DESC LIMIT 600", (exclude_after,))
             if self.visible(r, scope_key, people)]
         scored = sorted(((self.score(r, cue, people, now), r) for r in rows), key=lambda x: x[0], reverse=True)
         out = []
@@ -236,7 +437,8 @@ class Memory:
         cue = _grams(query)
         now = time.time()
         people = set(person_ids or [])
-        rows = self.store.db.execute(f"SELECT {self.COLS} FROM focus_memory ORDER BY ts DESC LIMIT 3000").fetchall()
+        rows = self.store.db.execute(f"SELECT {self.COLS} FROM focus_memory WHERE kind NOT IN ('interest','trait','self_now') "
+                                     "ORDER BY ts DESC LIMIT 3000").fetchall()
         scored = sorted(((self.score(r, cue, people, now), r) for r in rows), key=lambda x: x[0], reverse=True)
         out = []
         for value, row in scored[:limit * 2]:
@@ -312,10 +514,12 @@ class Memory:
         if not row:
             return 0.0
         value, ts = row
-        return value * 0.5 ** ((time.time() - ts) / (2 * 3600))   # half-life two hours
+        return value * 0.5 ** ((time.time() - ts) / (4 * 3600))   # half-life four hours
 
     def feel(self, texts: list[str]):
-        delta = sum(0.15 for t in texts if WARM.search(t)) - sum(0.3 for t in texts if COLD.search(t))
+        warm = sum(1 for t in texts if WARM.search(t))
+        cold = sum(1 for t in texts if COLD.search(t))
+        delta = min(0.3, 0.12 * warm) - min(0.15, 0.08 * cold)
         if not delta:
             return
         value = max(-1.0, min(1.0, self.mood() + delta))
@@ -329,17 +533,32 @@ class Memory:
         if v > 0.15:
             return "心情不错"
         if v < -0.5:
-            return "有点不开心，不太想多说"
+            return "有点累，但正常聊天"
         if v < -0.15:
-            return "有点烦"
+            return "有点平淡，但正常聊天"
         return "平常"
+
+    def mood_tags(self) -> str:
+        """Search words for the meme library, not a thing to say out loud."""
+        v = self.mood()
+        if v > 0.5:
+            return "开心 兴奋 得意"
+        if v > 0.15:
+            return "开心 轻松"
+        if v < -0.5:
+            return "累 烦 难过 摆烂"
+        if v < -0.15:
+            return "累 平淡"
+        return ""
 
     # -- how each person has been treating me ---------------------------------------------------------
     def warmth(self, person: str) -> float:
+        base = self.bonds.get(person, 0.0)
         row = self.store.db.execute("SELECT value, ts FROM focus_warmth WHERE person=?", (person,)).fetchone()
         if not row:
-            return 0.0
-        return row[0] * 0.5 ** ((time.time() - row[1]) / (3 * 86400))   # fades over days
+            return base
+        value = base + (row[0] - base) * 0.5 ** ((time.time() - row[1]) / (3 * 86400))   # fades over days
+        return max(value, base) if base >= 0.9 else value
 
     def warmth_update(self, person: str, text: str):
         delta = (0.12 if WARM.search(text) else 0.0) - (0.25 if COLD.search(text) else 0.0)
@@ -351,6 +570,8 @@ class Memory:
 
     def warmth_words(self, person: str) -> str:
         v = self.warmth(person)
+        if v >= 0.9:
+            return "最亲近、最喜欢的人（好感满格）"
         if v > 0.4:
             return "挺热情的"
         if v > 0.15:
@@ -382,20 +603,57 @@ class Memory:
             await self._update_self()
 
     async def _update_self(self):
-        """The slow layer of who I am right now, rebuilt from the latest diary entries."""
+        """The slow layer of who I am right now — state, interests, self-knowledge — rebuilt from
+        the latest diary entries. The configured persona stays the core; this drifts on top of it."""
         diaries = [t for (t,) in self.store.db.execute(
             "SELECT text FROM focus_memory WHERE kind='diary' ORDER BY ts DESC LIMIT 4")]
         if not diaries:
             return
+        material = {
+            "diaries": list(reversed(diaries)),
+            "current_interests": self.interests(),
+            "traits_so_far": self.traits(),
+            "read_lately": [t for (t,) in self.store.db.execute(
+                "SELECT topic FROM findings ORDER BY ts DESC LIMIT 8")],
+        }
         try:
-            text = await asyncio.wait_for(self.llm.complete(SELF_PROMPT, "\n\n".join(reversed(diaries))), 60)
+            raw = await asyncio.wait_for(self.llm.complete(SELF_PROMPT, json.dumps(material, ensure_ascii=False)), 60)
+            data = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
         except Exception as error:
             log.info("self update failed: %s", error)
             return
-        if text.strip():
+        text = " ".join(str(data.get("self_now") or "").split())[:400]
+        if text:
             with self.store.db:
                 self.store.db.execute("DELETE FROM focus_memory WHERE kind='self_now'")
-            self.remember("self_now", " ".join(text.split())[:400], importance=6.0)
+            self.remember("self_now", text, importance=6.0)
+        interests = [" ".join(str(x).split())[:30] for x in data.get("interests") or [] if str(x).strip()][:8]
+        if interests:
+            old = self.interests()
+            # People change slowly: keep at least half of what interested me before.
+            kept = [x for x in old if x in interests]
+            if old and len(kept) < len(old) // 2:
+                interests = list(dict.fromkeys(interests + old[:len(old) // 2 - len(kept)]))[:8]
+            with self.store.db:
+                self.store.db.execute("DELETE FROM focus_memory WHERE kind='interest'")
+            for topic in interests:
+                self.remember("interest", topic, importance=5.0)
+        for trait in [" ".join(str(x).split())[:120] for x in data.get("traits") or [] if str(x).strip()][:2]:
+            if trait not in self.traits():
+                self.remember("trait", trait, importance=6.0)
+        with self.store.db:   # self-knowledge accumulates, but only the latest dozen stay in mind
+            self.store.db.execute(
+                "DELETE FROM focus_memory WHERE kind='trait' AND id NOT IN "
+                "(SELECT id FROM focus_memory WHERE kind='trait' ORDER BY ts DESC LIMIT 12)")
+
+    def interests(self) -> list[str]:
+        """What I'm into lately (learned); empty until the first self-update."""
+        return [t for (t,) in self.store.db.execute(
+            "SELECT text FROM focus_memory WHERE kind='interest' ORDER BY id")]
+
+    def traits(self) -> list[str]:
+        return [t for (t,) in self.store.db.execute(
+            "SELECT text FROM focus_memory WHERE kind='trait' ORDER BY ts DESC LIMIT 6")]
 
     def self_now(self) -> str:
         row = self.store.db.execute("SELECT text FROM focus_memory WHERE kind='self_now' ORDER BY ts DESC LIMIT 1").fetchone()

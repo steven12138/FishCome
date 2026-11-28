@@ -67,6 +67,7 @@ class OpenAICompatAPI:
         self.model, self.max_tokens, self.timeout, self.effort = model, max_tokens, timeout, effort
         self.name = f"openai_compat:{model}"
         self.last_reasoning = ""
+        self.last_usage: dict = {}
 
     async def complete(self, system: str, prompt: str) -> str:
         return await self._complete(system, prompt)
@@ -86,6 +87,7 @@ class OpenAICompatAPI:
     async def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         """One assistant step with native function calling; returns the assistant message dict."""
         self.last_reasoning = ""
+        self.last_usage = {}
         body = {"model": self.model, "max_tokens": self.max_tokens, "messages": messages}
         if tools:
             body["tools"] = tools
@@ -101,5 +103,11 @@ class OpenAICompatAPI:
             message = data["choices"][0]["message"]
         except (KeyError, IndexError) as e:
             raise LLMError(f"unexpected response: {str(data)[:300]}") from e
+        # DeepSeek's automatic prefix cache reports its effect here (absent on other endpoints).
+        usage = data.get("usage") or {}
+        self.last_usage = {"prompt_tokens": usage.get("prompt_tokens"),
+                           "completion_tokens": usage.get("completion_tokens"),
+                           "cache_hit_tokens": usage.get("prompt_cache_hit_tokens"),
+                           "cache_miss_tokens": usage.get("prompt_cache_miss_tokens")}
         self.last_reasoning = message.get("reasoning_content") or ""
         return message

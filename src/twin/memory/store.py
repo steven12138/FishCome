@@ -64,6 +64,12 @@ class Store:
                 PRIMARY KEY(channel, chat)
             );
             CREATE INDEX IF NOT EXISTS traces_stage ON traces(stage, ts);
+            CREATE TABLE IF NOT EXISTS llm_usage (
+                ts REAL NOT NULL, provider TEXT NOT NULL, model TEXT, kind TEXT DEFAULT '',
+                prompt_tokens INTEGER, completion_tokens INTEGER,
+                cache_hit_tokens INTEGER, cache_miss_tokens INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS usage_ts ON llm_usage(ts);
             CREATE TABLE IF NOT EXISTS owner_alerts (
                 id INTEGER PRIMARY KEY, ts REAL, channel TEXT, chat TEXT, title TEXT, reason TEXT,
                 urgency TEXT, turn_id TEXT, seen INTEGER DEFAULT 0
@@ -167,6 +173,30 @@ class Store:
         with self.db:
             self.db.execute("INSERT INTO traces VALUES (?,?,?,?,?,?)",
                             (turn_id, *key, time.time(), stage, text))
+
+    def record_usage(self, provider: str, model: str, *, kind: str = "",
+                     prompt: int | None = None, completion: int | None = None,
+                     cache_hit: int | None = None, cache_miss: int | None = None):
+        """One model call: which API answered (after fallback), and its token counts if reported."""
+        with self.db:
+            self.db.execute(
+                "INSERT INTO llm_usage (ts, provider, model, kind, prompt_tokens, completion_tokens,"
+                " cache_hit_tokens, cache_miss_tokens) VALUES (?,?,?,?,?,?,?,?)",
+                (time.time(), provider, model or "", kind, prompt, completion, cache_hit, cache_miss))
+
+    def usage_summary(self, since: float) -> list[dict]:
+        """Calls and tokens grouped by the API/model that actually answered."""
+        rows = self.db.execute(
+            "SELECT provider, model, count(*) AS calls,"
+            " sum(coalesce(prompt_tokens, 0)) AS prompt,"
+            " sum(coalesce(completion_tokens, 0)) AS completion,"
+            " sum(coalesce(cache_hit_tokens, 0)) AS hit,"
+            " sum(coalesce(cache_miss_tokens, 0)) AS miss,"
+            " sum(CASE WHEN prompt_tokens IS NULL THEN 1 ELSE 0 END) AS quiet"
+            " FROM llm_usage WHERE ts >= ? GROUP BY provider, model"
+            " ORDER BY prompt DESC, calls DESC", (since,)).fetchall()
+        keys = ("provider", "model", "calls", "prompt", "completion", "hit", "miss", "quiet")
+        return [dict(zip(keys, row)) for row in rows]
 
     def fail_turn(self, turn_id: str, key: Chat, error: Exception, *, sent: int = 0,
                   action: str = "", code: str = "", draft: str = "", sent_chunks: int = 0):
