@@ -43,6 +43,8 @@ class Hub:
         agent.store.prune_attention(time.time() - 2 * 3600)
         self._last_owner: dict[Chat, Message] = {}
         from .brain import Brain
+        from .tools import python as python_tool
+        python_tool.configure(agent.cfg.data_dir)
         self.brain = Brain(self)
         agent.store.on_media_update = self.brain.media_updated
         self.closed = False

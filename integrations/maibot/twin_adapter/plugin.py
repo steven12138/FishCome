@@ -13,7 +13,7 @@ import json
 import time
 
 import httpx
-from maibot_sdk import HookHandler, MaiBotPlugin, MessageGateway
+from maibot_sdk import HookHandler, MaiBotPlugin, MessageGateway, Tool
 
 from .codec import inbound, outbound_parts, outbound_target
 from .settings import Settings
@@ -188,6 +188,113 @@ class TwinAdapterPlugin(MaiBotPlugin):
             raise RuntimeError(f"Twin 拒绝发送：{data.get('reason')}")
         response.raise_for_status()
         return data
+
+
+def _schema(properties: Dict[str, Any], required: list) -> Dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+class TwinToolsMixin:
+    """Twin's tools for the Planner. They run inside Twin (its sandboxes and browser)."""
+
+    async def chat_of(self, stream_id: str) -> str:
+        for stream in await self.ctx.chat.get_all_streams(platform=self.config.twin.platform):
+            if stream["session_id"] == stream_id:
+                return stream["group_id"] if stream["is_group_session"] else stream["user_id"]
+        raise ValueError("当前聊天不是 Twin 的微信会话")
+
+    async def call(self, method: str, path: str, **kwargs: Any) -> Dict[str, Any]:
+        if self.client is None:
+            return {"success": False, "error": "Twin 未连接"}
+        response = await self.client.request(method, path, timeout=320, **kwargs)
+        if response.status_code >= 400:
+            return {"success": False, "error": f"Twin {response.status_code}: {response.text[:300]}"}
+        data = response.json()
+        data.setdefault("success", data.get("ok", True))
+        return data
+
+    @Tool("twin_chat_history", platforms="wechat",
+          description=("翻当前微信聊天的聊天记录（比上下文里更早的、或被引用的那条前后）。"
+                       "有人说“看聊天记录”“上面那张图”“刚才说的”而上下文里找不到时先用它，不要叫别人重发。"
+                       "图片和表情会显示成 [图片：内容描述]。"),
+          parameters=_schema({
+              "query": {"type": "string", "description": "关键词，空格分隔，可留空"},
+              "around_msg_id": {"type": "string", "description": "想看哪条消息前后（消息编号），可留空"},
+              "limit": {"type": "integer", "description": "条数，默认 30，最多 100"},
+          }, []), timeout_ms=30000)
+    async def twin_chat_history(self, query: str = "", around_msg_id: str = "", limit: int = 30,
+                                stream_id: str = "", **kwargs: Any) -> Dict[str, Any]:
+        try:
+            chat = await self.chat_of(stream_id)
+            params = {"chat": chat, "channel": self.config.twin.platform, "q": query,
+                      "limit": max(1, min(int(limit or 30), 100))}
+            if around_msg_id:
+                params["around"] = around_msg_id.rsplit("#", 1)[-1]
+            data = await self.call("GET", "/api/brain/history", params=params)
+            lines = []
+            for m in data.get("messages", []):
+                when = time.strftime("%m-%d %H:%M", time.localtime(m.get("ts") or 0))
+                who = "我" if m.get("outgoing") else m.get("sender_name")
+                quote = f"（回复 {m['quote']}）" if m.get("quote") else ""
+                lines.append(f"[{when}] #{m.get('msg_id')} {who}: {quote}{m.get('rendered')}")
+            return {"success": True, "content": "\n".join(lines) or "没有找到相关记录"}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    @Tool("twin_python", description=("在隔离的 Python 沙盒里运行代码并拿到输出（没有网络、看不到主人的文件）。"
+                                       "别人让你写代码、跑程序、算东西、看报错时直接用，跑完把结果或报错原样告诉对方，"
+                                       "别只说“我给你写”。缺包先用 twin_pip_install。结果要 print 出来。"),
+          parameters=_schema({"code": {"type": "string", "description": "完整的 Python 源码"}}, ["code"]),
+          timeout_ms=40000)
+    async def twin_python(self, code: str = "", **kwargs: Any) -> Dict[str, Any]:
+        data = await self.call("POST", "/api/tools/python", json={"code": code})
+        if data.get("ok"):
+            return {"success": True, "content": data.get("output") or "（没有输出）"}
+        return {"success": True, "content": f"运行出错：\n{data.get('error')}"}
+
+    @Tool("twin_pip_install", description="给 Python 沙盒装包（只装现成 wheel），例如 scipy、sympy、matplotlib。装好后 twin_python 里就能 import。",
+          parameters=_schema({"packages": {"type": "array", "items": {"type": "string"},
+                                           "description": "包名，最多 10 个，可带版本如 numpy==2.3"}}, ["packages"]),
+          timeout_ms=320000)
+    async def twin_pip_install(self, packages: Optional[list] = None, **kwargs: Any) -> Dict[str, Any]:
+        data = await self.call("POST", "/api/tools/python/install", json={"packages": packages or []})
+        return {"success": bool(data.get("ok")), "content": data.get("output") or data.get("error")}
+
+    @Tool("twin_python_reset", description="把 Python 沙盒环境重置成干净的（删掉装过的包）。环境坏了或者装错包时用。",
+          parameters=_schema({}, []), timeout_ms=60000)
+    async def twin_python_reset(self, **kwargs: Any) -> Dict[str, Any]:
+        data = await self.call("POST", "/api/tools/python/reset", json={})
+        return {"success": True, "content": data.get("output")}
+
+    @Tool("twin_web_lookup", description=("用浏览器上网查东西（搜索并读网页原文），返回来源和原文摘录。"
+                                           "别人问你不确定的事实、新闻、链接内容时用；查到再说，查不到就说没查到。"),
+          parameters=_schema({"query": {"type": "string", "description": "要查的问题"},
+                              "url": {"type": "string", "description": "如果有具体网址，从这里开始读"}}, ["query"]),
+          timeout_ms=260000)
+    async def twin_web_lookup(self, query: str = "", url: str = "", **kwargs: Any) -> Dict[str, Any]:
+        data = await self.call("POST", "/api/tools/browse", json={"query": query, "url": url})
+        finding = data.get("finding")
+        if finding:
+            return {"success": True, "content": f"来源：{finding['source']}\n原文：{finding['quote']}"}
+        return {"success": True, "content": f"没查到：{data.get('error')}"}
+
+    @Tool("twin_draw_meme", platforms="wechat",
+          description=("画一张梗图直接发到当前聊天。只在有人明确想看，或者大家把一个梗聊出了具体画面时用，"
+                       "别画太多（30 分钟最多一张，一天最多四张）。concept 用一句话写清画面和笑点。"),
+          parameters=_schema({"concept": {"type": "string", "description": "画面和笑点，一句话"}}, ["concept"]),
+          timeout_ms=320000)
+    async def twin_draw_meme(self, concept: str = "", stream_id: str = "", **kwargs: Any) -> Dict[str, Any]:
+        try:
+            chat = await self.chat_of(stream_id)
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+        data = await self.call("POST", "/api/tools/draw", json={
+            "channel": self.config.twin.platform, "chat": chat, "concept": concept,
+            "seen": self.last_routed.get(chat)})
+        return {"success": bool(data.get("ok")), "content": "已画好并发出" if data.get("ok") else data.get("error")}
+
+
+TwinAdapterPlugin = type("TwinAdapterPlugin", (TwinToolsMixin, TwinAdapterPlugin), {})
 
 
 def create_plugin() -> TwinAdapterPlugin:

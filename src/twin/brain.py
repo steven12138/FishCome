@@ -322,6 +322,96 @@ def mount(app, brain: Brain):
             brain.record(str(item.get("type") or "brain"), item.get("payload") or {}, source="brain")
         return {"ok": True, "seq": brain.seq}
 
+    # -- tools the brain can call (they run here, in Twin's sandboxes) ------------
+    async def tool_body(request: Request) -> dict:
+        authorize(request)
+        return await request.json()
+
+    def tool_event(name: str, args: dict, result: Any = None, error: str = ""):
+        brain.record("tool", {"tool": name, "args": args, "result": result, "error": error}, source="twin")
+
+    @app.post("/api/tools/python")
+    async def tool_python(request: Request):
+        from .tools import python
+        body = await tool_body(request)
+        try:
+            out = await python.evaluate(str(body.get("code") or ""))
+            tool_event("python", {"code": body.get("code")}, out[:2000])
+            return {"ok": True, "output": out}
+        except ValueError as error:
+            tool_event("python", {"code": body.get("code")}, error=str(error)[:2000])
+            return {"ok": False, "error": str(error)}
+
+    @app.post("/api/tools/python/install")
+    async def tool_python_install(request: Request):
+        from .tools import python
+        body = await tool_body(request)
+        packages = body.get("packages") or []
+        packages = packages.split() if isinstance(packages, str) else [str(p) for p in packages]
+        try:
+            out = await python.install(packages)
+            tool_event("python_install", {"packages": packages}, out)
+            return {"ok": True, "output": out}
+        except ValueError as error:
+            tool_event("python_install", {"packages": packages}, error=str(error))
+            return {"ok": False, "error": str(error)}
+
+    @app.post("/api/tools/python/reset")
+    async def tool_python_reset(request: Request):
+        from .tools import python
+        await tool_body(request)
+        out = await python.reset()
+        tool_event("python_reset", {}, out)
+        return {"ok": True, "output": out}
+
+    @app.post("/api/tools/browse")
+    async def tool_browse(request: Request):
+        """Look something up with Twin's browser container (bing + page reading)."""
+        from .tools.runner import explore
+        body = await tool_body(request)
+        topic = str(body.get("query") or "").strip()
+        if not topic:
+            return {"ok": False, "error": "query is required"}
+        try:
+            finding = await asyncio.wait_for(
+                explore(brain.hub.agent.llm, brain.cfg.exploration, topic, initial_url=str(body.get("url") or "")),
+                240)
+        except Exception as error:   # browser down, model timeout...
+            tool_event("browse", {"query": topic}, error=f"{type(error).__name__}: {error}"[:500])
+            return {"ok": False, "error": f"{type(error).__name__}: {error}"[:500]}
+        result = dataclasses.asdict(finding) if finding else None
+        tool_event("browse", {"query": topic}, result)
+        return {"ok": bool(finding), "finding": result, "error": "" if finding else "没找到可靠的原文"}
+
+    @app.post("/api/tools/draw")
+    async def tool_draw(request: Request):
+        """Draw a meme picture and send it to the chat (same quota as Twin's own drawing)."""
+        from .tools import draw
+        body = await tool_body(request)
+        key = chat_key(body)
+        concept = str(body.get("concept") or "").strip()[:180]
+        if not concept:
+            return {"ok": False, "error": "concept is required"}
+        job = draw.reserve(brain.store)
+        if job is None:
+            state = draw.status(brain.store)
+            tool_event("draw", {"concept": concept}, error=f"额度：{state}")
+            return {"ok": False, "error": f"现在不能画（{state}）：30 分钟最多一张，24 小时最多四张"}
+        try:
+            path = await asyncio.wait_for(draw.generate(brain.cfg, concept), 300)
+        except Exception as error:
+            draw.finish(brain.store, job, False)
+            tool_event("draw", {"concept": concept}, error=f"{type(error).__name__}: {error}"[:500])
+            return {"ok": False, "error": f"{type(error).__name__}: {error}"[:500]}
+        draw.finish(brain.store, job, True)
+        try:
+            sent = await brain.send(key, image=str(path), seen=body.get("seen"), meta={"tool": "draw"})
+        except (Stale, Blocked) as error:
+            tool_event("draw", {"concept": concept}, {"path": str(path)}, error=f"画好了但没发：{error}")
+            return {"ok": False, "path": str(path), "error": f"画好了但没发：{error}"}
+        tool_event("draw", {"concept": concept}, {"path": str(path), **sent})
+        return {"ok": True, "path": str(path), **sent}
+
     @app.get("/api/brain/timeline")
     async def timeline(since: int = 0, limit: int = 300, chat: str = ""):
         """Read-only view for the console (same loopback-only bridge as the rest of /api)."""
