@@ -417,7 +417,7 @@ class WeChat:
                     target, msg_id=str(receipt.local_id), sender_id=self.native.owner,
                     sender_name=self.agent.owner_name, text=chunk, ts=receipt.timestamp or time.time(),
                     outgoing=True, by_agent=by_agent, mentions_me=False, reply_to_me=False,
-                    kind="text", quote="", chat_title=self.title(target.chat_id))
+                    kind="text", quote="", media="", chat_title=self.title(target.chat_id))
                 if self.store:
                     self.store.add(event)
                 # The receive cursor is advanced by the poller. Advancing it

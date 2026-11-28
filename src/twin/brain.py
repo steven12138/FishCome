@@ -87,6 +87,12 @@ class Brain:
         path.chmod(0o600)
         return token
 
+    def self_id(self, channel_name: str) -> str:
+        """The account id this channel speaks as (the brain needs it to tell its own lines apart)."""
+        channel = self.hub.channels.get(channel_name)
+        native = getattr(channel, "native", None)
+        return str(getattr(native, "owner", "") or getattr(channel, "self_id", "") or "")
+
     # -- events ----------------------------------------------------------------
     def record(self, kind: str, payload: dict[str, Any], *, source: str = "twin") -> dict:
         self.seq += 1
@@ -257,7 +263,7 @@ def mount(app, brain: Brain):
         authorize(request)
         return {"enabled": brain.enabled, "chats": brain.cfg.brain.chats, "seq": brain.seq,
                 "owner_name": brain.cfg.agent.owner_name,
-                "channels": {name: getattr(ch, "self_id", "") for name, ch in brain.hub.channels.items()}}
+                "channels": {name: brain.self_id(name) for name in brain.hub.channels}}
 
     @app.get("/api/brain/events")
     async def events(request: Request, since: int = 0, since_ts: float = 0.0):

@@ -148,6 +148,14 @@ async def test_send_splits_long_bubbles_and_stores_every_piece(channel):
     assert channel.agent_ids["peer"] == set()
 
 
+async def test_text_reply_to_a_sticker_does_not_inherit_its_picture(channel):
+    channel, native, store = channel
+    sticker = Message("wechat", "peer", "5", "peer", "小P", "捂脸", kind="sticker", media="/tmp/sticker.jpg")
+    receipt = await channel.send(sticker, "好呀")
+    assert receipt.kind == "text" and receipt.media == ""
+    assert all(m.media == "" for m in store.recent(("wechat", "peer"), 5) if m.outgoing)
+
+
 async def test_private_scope_reads_new_people_but_not_ads_or_unlisted_groups(channel):
     channel, native, _ = channel
     assert channel.config.scope == "private"

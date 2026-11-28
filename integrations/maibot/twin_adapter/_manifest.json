@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "id": "twin.wechat-adapter",
+  "version": "0.1.0",
+  "name": "Twin 微信适配器",
+  "description": "通过 Twin bridge 的 /api/brain 接入本机微信沙盒：收消息（图片、表情已由 Twin 看过）、发消息（经 Twin 的接管、审批和发送前复查）。",
+  "author": {"name": "Twin"},
+  "license": "GPL-3.0-or-later",
+  "urls": {},
+  "plugin_type": "adapter",
+  "host_application": {"min_version": "1.4.0", "max_version": "1.99.99"},
+  "sdk": {"min_version": "2.21.0", "max_version": "2.99.99"},
+  "dependencies": [],
+  "capabilities": ["gateway.route_message", "gateway.update_state", "chat.get_all_streams"],
+  "i18n": {"default_locale": "zh-CN", "supported_locales": ["zh-CN"]}
+}
