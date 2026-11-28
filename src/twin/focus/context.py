@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -202,6 +203,7 @@ class MindContext:
         self.screen_text = head + "\n" + older + ("\n".join(lines) or "（还没有消息）")
         self.state.screen_until = last.ts if last else 0.0
         self.recall_for_screen(history)
+        self.cue_recall(new or history[-6:])
 
     def screen_people(self, history: list[Message]) -> list[str]:
         return list(dict.fromkeys(m.sender_name for m in history if not m.outgoing and m.sender_name))
@@ -217,10 +219,26 @@ class MindContext:
         except Exception as error:
             log.info("involuntary recall failed: %s", error)
 
+    PAST = re.compile(r"上次|之前|以前|还记得|记得吗|那次|当时|前几天|昨天|上周|你说过|说好的|答应")
+
+    def cue_recall(self, messages: list[Message]):
+        """Someone brings up the past: think back on purpose (like hearing "remember when…")."""
+        if self.memory is None:
+            return
+        texts = [m.render(300) for m in messages if not m.outgoing and self.PAST.search(m.text or "")]
+        if not texts:
+            return
+        people = list(dict.fromkeys(m.sender_name for m in messages if not m.outgoing and m.sender_name))
+        found = self.memory.search(" ".join(texts), people, limit=4)
+        for line in found:
+            if line not in self.recalled:
+                self.recalled.append(line)
+
     def add_lines(self, messages: list[Message]):
         """New lines on the open screen while thinking."""
         if not messages:
             return
+        self.cue_recall(messages)
         messages = sorted(messages, key=lambda m: m.ts)
         self.state.scratch.append({"role": "user", "content": "[新消息]\n" + "\n".join(render_message(m) for m in messages)})
         self.state.screen_until = max(self.state.screen_until, messages[-1].ts)
@@ -283,15 +301,34 @@ class MindContext:
                 self.memory.remember("episode", text, chat="自己", importance=self.memory.importance(text, actions))
         self.state.scratch = []
 
+    def _title_of_focus(self) -> str:
+        key = self.focus
+        if not key or key == ("focus", "main"):
+            return "自己"
+        last = self.store.recent(key, 1)
+        return (last[-1].chat_title if last else "") or key[1]
+
     @staticmethod
     def _short(value, n: int = 120) -> str:
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         return text if len(text) <= n else text[:n] + "…"
 
+    SELF = re.compile(r"我(?:刚|在|正在|今天|明天|昨天|最近|这周|待会|等会|一会)|我(?:要去|去了|吃了|买了|睡|起床|醒|赶|考|写|做完)")
+
+    def _remember_self(self, lines: list[str], title: str):
+        """What I told someone about myself, so I say the same thing elsewhere."""
+        if self.memory is None:
+            return
+        for line in lines:
+            if self.SELF.search(line) and len(line) >= 4:
+                self.memory.remember("self", f"跟「{title}」说过自己：{line}", chat=title, importance=4.5)
+
     def _action_note(self, name: str, args: dict, result) -> str:
         error = isinstance(result, dict) and result.get("error")
         if name == "reply":
             lines = result.get("lines") if isinstance(result, dict) else None
+            if lines:
+                self._remember_self(lines, self._title_of_focus())
             return f"说了：{' / '.join(lines)}" if lines else f"想说但没发（{self._short(error, 60)}）"
         if name == "wait":
             return ""

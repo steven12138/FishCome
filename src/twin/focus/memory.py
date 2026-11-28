@@ -68,6 +68,37 @@ class Memory:
         self._tasks: set[asyncio.Task] = set()
         self.last_reflection = time.time()
 
+    def seed(self, cfg):
+        """First start: bring in what Twin already knew (relationship impressions, the stream)."""
+        if self.store.db.execute("SELECT count(*) FROM focus_memory").fetchone()[0]:
+            return 0
+        added = 0
+        try:
+            rows = self.store.db.execute("SELECT channel, chat, text FROM impressions").fetchall()
+        except Exception:
+            rows = []
+        for channel, chat, text in rows:
+            if not text or chat.endswith("@chatroom"):
+                continue
+            last = self.store.db.execute("SELECT json_extract(payload,'$.chat_title') FROM messages WHERE channel=? "
+                                         "AND chat=? ORDER BY ts DESC LIMIT 1", (channel, chat)).fetchone()
+            name = (last[0] if last and last[0] else chat)
+            with self.store.db:
+                self.store.db.execute("INSERT OR IGNORE INTO focus_people VALUES (?,?,?,?,?)",
+                                      (chat, name, " ".join(text.split())[:300], time.time() - 7200, 0))
+            added += 1
+        try:
+            stream = self.store.db.execute(
+                "SELECT ts, kind, title, text FROM stream WHERE ts > ? AND kind IN ('said','thought','did') "
+                "ORDER BY id DESC LIMIT 200", (time.time() - 3 * 86400,)).fetchall()
+        except Exception:
+            stream = []
+        for ts, kind, title, text in reversed(stream):
+            label = {"said": "说了：", "thought": "想：", "did": "在做："}[kind]
+            self.remember("episode", f"{label}{text[:300]}", chat=title or "", importance=3.0, ts=ts)
+            added += 1
+        return added
+
     # -- writing ----------------------------------------------------------------------------
     def remember(self, kind: str, text: str, *, chat: str = "", people: list[str] | None = None,
                  importance: float = 3.0, ts: float | None = None) -> int:
@@ -149,7 +180,7 @@ class Memory:
     @staticmethod
     def _line(row) -> str:
         _id, ts, kind, chat, _people, text, *_ = row
-        label = {"episode": "", "fact": "知道的：", "diary": "日记："}.get(kind, "")
+        label = {"episode": "", "fact": "知道的：", "diary": "日记：", "self": ""}.get(kind, "")
         where = f"在「{chat}」" if chat and kind == "episode" else ""
         return f"{time.strftime('%m-%d %H:%M', time.localtime(ts))} {where}{label}{text}"
 

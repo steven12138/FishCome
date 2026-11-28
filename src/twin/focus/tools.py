@@ -12,6 +12,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 import time
 from collections import Counter
 
@@ -90,14 +91,32 @@ class Toolbox:
         self.store = loop.store
         self.cfg = loop.cfg
 
-    def specs(self) -> list[dict]:
+    CODE_CUE = re.compile(r"代码|程序|python|py\b|脚本|运行|跑一下|跑下|执行|报错|算一下|计算|算算|import|print|函数|bug|编程", re.I)
+    DRAW_CUE = re.compile(r"画|图|梗图|表情包|p图|做张")
+    PAGE_CUE = re.compile(r"https?://|链接|网页|网站|文章|原文")
+    CHAT_CUE = re.compile(r"群|问问|帮我问|转告|告诉他|告诉她|那边|别的聊天|另一个")
+
+    def situation(self) -> str:
+        mind = self.loop.mind
+        return mind.screen_text[-2500:] + " ".join(str(m.get("content", ""))[-500:] for m in mind.state.scratch[-6:])
+
+    def specs(self, all_tools: bool = False) -> list[dict]:
+        """Core tools always; the rest when the situation calls for them (a person doesn't think of every app)."""
         from .. tools import python as python_tool
-        out = [REPLY, WAIT, CHAT_HISTORY, LIST_CHATS, OPEN_CHAT, SEARCH, NOTE_TODO, DONE_TODO, TELL_OWNER, RECALL]
+        seen = self.situation()
+        used = {c["function"]["name"] for m in self.loop.mind.state.scratch for c in (m.get("tool_calls") or [])}
+        out = [REPLY, WAIT, CHAT_HISTORY, RECALL, NOTE_TODO, DONE_TODO, TELL_OWNER]
         if self.cfg.agent.web_access:
-            out += [WEB_SEARCH, WEB_LOOKUP] if self.cfg.exploration.browser_ws else [WEB_SEARCH]
-        if self.cfg.agent.python_tools and python_tool.available():
+            out.append(WEB_SEARCH)
+            if self.cfg.exploration.browser_ws and (all_tools or self.PAGE_CUE.search(seen) or "web_lookup" in used):
+                out.append(WEB_LOOKUP)
+        if all_tools or self.CHAT_CUE.search(seen) or used & {"open_chat", "list_chats", "search_messages"} \
+                or self.loop.current == ("focus", "main"):
+            out += [LIST_CHATS, OPEN_CHAT, SEARCH]
+        if self.cfg.agent.python_tools and python_tool.available() and (
+                all_tools or self.CODE_CUE.search(seen) or used & {"python", "pip_install", "python_reset"}):
             out += [PYTHON, PIP, PY_RESET]
-        if self.cfg.agent.draw_memes:
+        if self.cfg.agent.draw_memes and (all_tools or self.DRAW_CUE.search(seen) or "draw_meme" in used):
             out.append(DRAW)
         return out
 

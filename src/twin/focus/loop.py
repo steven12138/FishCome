@@ -57,6 +57,12 @@ class FocusLoop:
         from .memory import Memory
         self.memory = Memory(self.store, self.llm)
         self.mind.memory = self.memory
+        try:
+            seeded = self.memory.seed(self.cfg)
+            if seeded:
+                log.info("focus memory seeded with %d items", seeded)
+        except Exception as error:   # seeding is a convenience, never a reason not to start
+            log.warning("focus memory seed failed: %s", error)
         self.last_activity = time.time()
         self.tools = Toolbox(self)
         self.debouncers: dict[tuple, Debouncer] = {}
@@ -133,7 +139,14 @@ class FocusLoop:
         self.event("wait_end", {"reason": reason})
 
     # -- 2. attention -----------------------------------------------------------------------
+    def asleep(self) -> bool:
+        """Following the owner's hours: asleep means the phone stays face down until waking."""
+        life = getattr(self.hub, "life", None)
+        return bool(self.cfg.mind.presence and life and getattr(life, "resting", False))
+
     def due_chats(self, now: float) -> list[tuple]:
+        if self.asleep():
+            return []
         due = [k for k, d in self.debouncers.items() if self.pending.get(k) and d.due(now)]
         due += [k for k in self.internal_due if k not in due]
 
@@ -164,6 +177,8 @@ class FocusLoop:
             if not due:
                 self.memory.maybe_reflect(self.mind.state.episodes, now - self.last_activity)
                 deadline = self.next_deadline()
+                if self.asleep() and any(self.pending.values()):
+                    deadline = time.time() + 60       # check again whether it woke up
                 self.wake.clear()
                 try:
                     timeout = None if deadline is None else max(0.05, deadline - time.time())
@@ -330,7 +345,7 @@ class FocusLoop:
                 result, pause = await self.reply(args)
             elif name == "wait":
                 result, pause = self.wait(args.get("seconds")), True
-            elif name in CHAT_TOOLS and any(s["function"]["name"] == name for s in self.tools.specs()):
+            elif name in CHAT_TOOLS and any(s["function"]["name"] == name for s in self.tools.specs(all_tools=True)):
                 result = await getattr(self.tools, name)(**args)
             else:
                 result = {"error": f"没有这个工具：{name}"}

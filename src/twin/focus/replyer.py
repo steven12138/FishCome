@@ -41,6 +41,22 @@ def owner_examples(agent, key, limit: int = 14) -> list[str]:
     return own_here[-limit // 2:] + random.sample([t for t in pool if t not in own_here], limit - len(own_here[-limit // 2:]))
 
 
+def group_lingo(store, key, limit: int = 12) -> list[str]:
+    """Short expressions other members keep using in this group (picked up like a person would)."""
+    from collections import Counter
+    counts: Counter = Counter()
+    speakers: dict[str, set] = {}
+    for m in store.recent(key, 400):
+        if m.outgoing or m.kind != "text":
+            continue
+        text = (m.text or "").strip()
+        if 1 <= len(text) <= 8 and not text.startswith(("@", "http")):
+            counts[text] += 1
+            speakers.setdefault(text, set()).add(m.sender_id)
+    # Said repeatedly, and by more than one person: the group's lingo, not one person's line.
+    return [t for t, n in counts.most_common(60) if n >= 3 and len(speakers.get(t, ())) >= 2][:limit]
+
+
 async def write(loop, key, *, analyze: str, style: str, target: str = "") -> tuple[str, dict]:
     """Returns (raw text, trace payload)."""
     agent = loop.hub.agent
@@ -54,6 +70,8 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "") -> tup
     examples = owner_examples(agent, key)
     examples_block = ("你平时真实说过的话（只学语气、长度和用词，不要照抄内容）：\n" + "\n".join(f"- {x}" for x in examples)
                       if examples else "")
+    if group and (lingo := group_lingo(agent.store, key)):
+        examples_block += "\n这个群里大家常说的：" + "、".join(lingo) + "（合适时可以自然地用，不用硬凑）"
     target_block = ""
     if target:
         found = next((m for m in history if m.msg_id == target), None)
