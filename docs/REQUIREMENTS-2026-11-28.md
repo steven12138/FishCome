@@ -4,10 +4,10 @@
 
 ## 一、总目标
 
-**重做整个上下文管理和对话流程。** 参照一个成熟的聊天 agent 框架来做，可以直接接入它再改。
+**重做整个上下文管理和对话流程，方式是把一个成熟聊天 agent 框架的代码 clone 下来，在它上面改，再把 Twin 接上去。** 不是参考它的思路自己重写。
 
 - 参照的是聊天 agent（陪伴类、群聊 bot），不参照写代码的 agent 工具。候选在 [调研文档](ai-companion-research-2026-11.md) 第二节，包括 MaiBot（麦麦 / Maisaka）、AstrBot、KouriChat、InSoulForge、暖屿，以及养鱼生态里的 aurabot、chronomem 等。
-- 优先照搬成熟做法，不要自己从头设计。用户原话："别自己改了""直接抄袭一个比较成熟的框架然后在上面基础上进行修改和上下文管理"。
+- 用户原话："别自己改了""直接抄袭一个比较成熟的框架然后在上面基础上进行修改和上下文管理""不是照搬 你甚至建议把他的代码clone下来然后开始在上面修改 接起来"。
 - 保留现有的工具调用、浏览器、Python 沙盒、微信通道和 UI（接管台、Open WebUI）。
 - 目标是话题聊得合理，尽量像真人：
   - 群聊是一群人在一起聊。要看整段对话、知道谁在对谁说话，不能一条一条打分。
@@ -15,10 +15,11 @@
 
 ## 二、做事方式（约束）
 
-1. **不能把服务弄坏。** 线上跑的是小号：bridge `127.0.0.1:8768`，控制台 `127.0.0.1:3001`，systemd 用户单元 `twin-sandbox-agent` / `twin-sandbox-webui`；微信沙盒 `wxkit sandbox agent`，浏览器容器 `twin-browser`。
-2. **善用 git**：改之前先 commit，方便来回回档。基线是 `eea1e34`。
-3. **先整理计划，再实施。** 顺序是先换框架，再一个个修下面的问题。**但图片读不到（第三节 P0）要最先修。**
-4. 之前定下的规矩继续有效：
+1. **不能把服务弄坏。** 线上跑的是小号：bridge `127.0.0.1:8768`，控制台 `127.0.0.1:3001`；微信沙盒 `wxkit sandbox agent`，浏览器容器 `twin-browser`。
+2. **善用 git**：改之前先 commit，方便来回回档。基线是 `eea1e34`。commit 只署用户本人，不加 Co-Authored-By。
+3. **不用 systemd / systemd-run。** 小号用 `scripts/agent.sh start|stop|restart|status|logs` 启停（`586489e`）。
+4. **先整理计划，再实施。** 顺序是先换框架，再一个个修下面的问题。**但图片读不到（第三节 P0）要最先修。**
+5. 之前定下的规矩继续有效：
    - 猫娘模式在每条回复路径都要能用。
    - 人设走卖萌、顺着聊，不要抬杠。
    - dry_run 由用户决定，不要替用户切换。
@@ -93,12 +94,12 @@
 ## 四、建议顺序
 
 1. 修 P0 图片读取。先确认 codex_cli 路径是怎么传图的；修完补测试，然后 commit。
-2. 选定框架。我倾向以 MaiBot 的群聊链路为主干：
+2. 选定框架，clone 它的源码，在 fork 上改。我倾向用 MaiBot，以它的群聊链路为主干：
    - 防抖合批
    - Planner 工具循环（reply / wait / no_reply）
    - 新消息打断
    - 表达学习
 
-   接入前先核实它的许可证。上下文落库和"原文永不删、按需查"参照 chronomem；生成中来了新消息就重新判断，参照 InSoulForge 和 KouriChat。把方案写进 `docs/PLAN-context-rework.md`，然后 commit。
-3. 按方案替换 `agent.py` / `session.py` / `group.py` / `memory/context.py` 的上下文和流程部分。保留工具、通道和 UI 接口。每一步离线回放（数据库副本加假通道），通过后再上线。
+   先核实许可证。接法写进 `docs/PLAN-context-rework.md`，然后 commit。可能的接法：Twin 的微信通道作为框架的平台适配器，Twin 的工具（浏览器、Python、画图、查资料）作为框架的工具或插件，接管台和 Open WebUI 读框架的状态和决策记录。
+3. 在 fork 上按方案改，把 Twin 接上去，替换 `agent.py` / `session.py` / `group.py` / `memory/context.py` 现在承担的上下文和流程。每一步离线回放（数据库副本加假通道），通过后再上线。
 4. 依次处理：翻聊天记录工具、说到做到、Python 装包和重置、工具参数、表情渲染、主事件循环的观测面板。
