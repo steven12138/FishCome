@@ -518,7 +518,8 @@ class FocusLoop:
                                                              "target": target, "lines": lines, "content": content})
         if not lines and not content:
             return {"error": "嘴没写出东西（可能觉得不该说），这次就不发了"}, False
-        if room := self.flood_room(key):
+        room = self.flood_room(key)
+        if room is not None:
             if room <= 0:
                 return {"error": "这几分钟在这个聊天里已经说得够多了，等对方回了再说（真被直接问到可以只回一句）"}, False
             lines = lines[:room]
