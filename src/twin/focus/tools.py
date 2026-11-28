@@ -30,7 +30,7 @@ REPLY = _fn("reply", "在一个聊天里发言（生成并发送真正给对方�
     "msg_id": {"type": "string", "description": "可选：要回应的那条消息的 msg_id；省略表示在这个聊天里主动说话"},
     "chat_anlyze": {"type": "string", "description": (
         "用一段话（约 100-200 字）描述这个聊天现在的局面和你查到的关键事实：像转述一样梳理上文的核心逻辑，"
-        "写清是谁在跟谁说、聊到哪了、你要接的是哪句；提炼工具查到的事实结论（代码输出、搜索结果要写进来）。"
+        "写清是谁在跟谁说、聊到哪了、你要接的是哪句；提炼工具查到的事实结论（代码输出、搜索结果要写进来）；涉及没查过的事实就先 web_search 再 reply。"
         "不要原文引用，不写回复原因，不构想具体怎么回。")},
     "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"],
                     "description": "这次回复的篇幅：大家都说得很短时用简短表达；要解释复杂问题、贴代码或结果时用长回复"},
@@ -55,7 +55,7 @@ LIST_CHATS = _fn("list_chats", "看一眼最近有动静的聊天和各自最后
 OPEN_CHAT = _fn("open_chat", "按名字打开一个聊天（备注名/群名/昵称），把它加入聊天名单并返回最近的消息；之后可以对它 reply。",
                 {"name": {"type": "string"}, "limit": {"type": "integer"}}, ["name"])
 SEARCH = _fn("search_messages", "在所有能看的聊天里搜关键词。", {"query": {"type": "string"}}, ["query"])
-WEB_SEARCH = _fn("web_search", "上网查事实、新闻、新东西（快，返回答案和出处）。", {"query": {"type": "string"}}, ["query"])
+WEB_SEARCH = _fn("web_search", "上网快速查一下事实、产品功能、新闻、新东西（几秒，返回答案和出处）。要说的话里有你没把握的事实时，reply 之前先查。", {"query": {"type": "string"}}, ["query"])
 WEB_LOOKUP = _fn("web_lookup", "用浏览器打开网页读原文（慢，适合读具体链接或需要翻页的内容）。",
                  {"query": {"type": "string"}, "url": {"type": "string"}}, ["query"])
 PYTHON = _fn("python", ("在隔离的 Python 沙盒里运行代码（没有网络、看不到主人的文件），返回输出或报错。"

@@ -1,15 +1,24 @@
-"""Per-chat context, like the screen of the chat a person has open (after MaiBot's
-Maisaka chat history and context compaction, GPL-3.0).
+"""The one context of the one person, made of modules that are swapped and compressed
+separately — the way a mind keeps "who I am" fixed, swaps the chat in front of it,
+remembers conclusions instead of whole web pages, and folds the day into gist.
 
-Each chat keeps its own append-only list of chat-completion messages: what was said
-there (verbatim, MaiBot's ``HH:MM:SS[msg_id][speaker]`` lines), the agent's own
-thinking in that chat and its tool results — so coming back to a chat continues
-where it left off, and DeepSeek's prefix cache keeps hitting.  Other chats are not
-in here verbatim; the loop adds their gist (working memory) and notifications as a
-short tail per request.  Past the budget, the oldest part folds into MaiBot's
-five-part summary (topics / background / progress / pending / agreements); the raw
-messages stay in the store for ``chat_history``.  Chat ids ("c1"…) are shared by all
-chats so tools can name any chat.
+Modules (rendered in this order, stable ones first so the prompt prefix stays cached):
+
+1. identity  — persona; the planner's system prompt. Fixed.
+2. people    — impressions of whoever is in the open chat. Swapped when focus changes.
+3. facts     — conclusions from earlier look-ups / recall, chosen by relevance. Budgeted.
+4. episodes  — what happened today across chats: a five-part summary (MaiBot's context
+               compaction: topics / background / progress / pending / agreements, with chat
+               sources) + newer episode notes. Folded when over budget.
+5. screen    — the open chat, verbatim from the message store (the store is the source of
+               truth; nothing is ever deleted there). Redrawn when focus changes.
+6. scratch   — this session's thinking, tool calls, tool results and new lines as they
+               arrive. At the end of a session it condenses into one episode note (+ facts)
+               and is cleared — no extra model call.
+7. tail      — now: clock, activity, open promises, banners from other chats. Per request.
+
+Message rendering follows MaiBot (``HH:MM:SS[msg_id:…][speaker]content``).  GPL-3.0 for the
+parts derived from MaiBot's Maisaka context code and prompts.
 """
 
 from __future__ import annotations
@@ -17,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 
 from ..events import Message
@@ -26,50 +36,26 @@ log = logging.getLogger(__name__)
 Chat = tuple[str, str]
 
 
-@dataclass
-class Entry:
-    role: str                       # user | assistant | tool
-    content: str = ""
-    tool_calls: list | None = None
-    tool_call_id: str = ""
-    chats: list[str] = field(default_factory=list)   # chat ids this entry concerns
-    ts: float = field(default_factory=time.time)
-    kind: str = "messages"          # messages | planner | tool | internal | summary
-
-    def size(self) -> int:
-        return len(self.content) + len(json.dumps(self.tool_calls, ensure_ascii=False) if self.tool_calls else "")
-
-    def wire(self) -> dict:
-        out: dict = {"role": self.role, "content": self.content}
-        if self.tool_calls:
-            out["tool_calls"] = self.tool_calls
-        if self.role == "tool":
-            out["tool_call_id"] = self.tool_call_id
-        return out
+def _grams(text: str) -> Counter:
+    s = "".join(text.split()).casefold()
+    return Counter(s[i:i + 2] for i in range(len(s) - 1))
 
 
-def speaker(m: Message, owner_name: str) -> str:
+def speaker(m: Message, owner_name: str = "") -> str:
     if m.outgoing:
         return "我" if m.by_agent else "我（本人亲手发的）"
     return m.sender_name or m.sender_id or "对方"
 
 
-def render_message(m: Message, chat_id: str, owner_name: str, *, with_chat: bool = True) -> str:
-    """``HH:MM:SS[msg_id:…][说话人]「聊天」(chat=c1) 内容`` — MaiBot's speaker-prefix format."""
+def render_message(m: Message) -> str:
     stamp = time.strftime("%H:%M:%S", time.localtime(m.ts))
-    where = f"「{m.chat_title or m.chat_id}」(chat={chat_id}) " if with_chat else ""
     quote = f"（回复 {m.quote[:160]}）" if m.quote else ""
-    flags = []
-    if m.mentions_me:
-        flags.append("@了我")
-    elif m.reply_to_me:
-        flags.append("回复我")
-    flag = f"[{'，'.join(flags)}]" if flags else ""
-    return f"{stamp}[msg_id:{m.msg_id}][{speaker(m, owner_name)}]{flag}{where}{quote}{m.render(1200)}"
+    flag = "[@了我]" if m.mentions_me else ("[回复我]" if m.reply_to_me else "")
+    return f"{stamp}[msg_id:{m.msg_id}][{speaker(m)}]{flag}{quote}{m.render(1200)}"
 
 
 class ChatIds:
-    """Short stable ids for chats, shared by every chat context (persisted)."""
+    """Short stable ids ("c1"…) for chats, so tools can name any chat."""
 
     def __init__(self, store):
         self.store = store
@@ -94,158 +80,292 @@ class ChatIds:
     def key(self, chat: str | None) -> Chat | None:
         if not chat:
             return None
-        chat = str(chat).strip().removeprefix("chat=")
-        return self.keys.get(chat)
+        return self.keys.get(str(chat).strip().removeprefix("chat="))
 
 
-class FocusContext:
-    def __init__(self, store, owner_name: str, key: Chat, ids: ChatIds,
-                 budget_chars: int = 24000, keep_chars: int = 9000):
+@dataclass
+class Episode:
+    ts: float
+    chat: str          # chat title (or "自己")
+    text: str
+
+
+@dataclass
+class Fact:
+    ts: float
+    topic: str
+    conclusion: str
+    source: str = ""
+
+
+@dataclass
+class MindState:
+    summary: dict = field(default_factory=dict)            # five-part folded memory
+    episodes: list[Episode] = field(default_factory=list)
+    facts: list[Fact] = field(default_factory=list)
+    focus: list = field(default_factory=list)             # [channel, chat] of the open chat
+    screen_until: float = 0.0                              # newest message ts rendered on the screen
+    scratch: list[dict] = field(default_factory=list)     # wire messages of the current session
+
+
+class MindContext:
+    EPISODE_BUDGET = 6000      # chars of episode notes before folding into the summary
+    FACT_BUDGET = 1800
+    SCREEN_MESSAGES = 30
+    SCREEN_CHARS = 7000
+
+    def __init__(self, store, ids: ChatIds):
         self.store = store
-        self.owner_name = owner_name
-        self.key = tuple(key)
         self.ids = ids
-        self.scope = f"{key[0]}|{key[1]}"
-        self.budget_chars, self.keep_chars = budget_chars, keep_chars
-        self.entries: list[Entry] = []
-        self.seen: float = 0.0                  # ts of the newest message of this chat put in context
-        self._ensure_table()
+        with store.db:
+            store.db.execute("CREATE TABLE IF NOT EXISTS focus_mind (id INTEGER PRIMARY KEY, payload TEXT)")
+        self.state = MindState()
+        self.screen_text = ""
         self.load()
 
-    # -- persistence ------------------------------------------------------------
-    def _ensure_table(self):
-        with self.store.db:
-            self.store.db.execute("CREATE TABLE IF NOT EXISTS focus_context (scope TEXT PRIMARY KEY, payload TEXT)")
-
+    # -- persistence --------------------------------------------------------------------
     def load(self):
-        row = self.store.db.execute("SELECT payload FROM focus_context WHERE scope=?", (self.scope,)).fetchone()
+        row = self.store.db.execute("SELECT payload FROM focus_mind WHERE id=1").fetchone()
         if not row:
             return
         try:
             data = json.loads(row[0])
-            self.entries = [Entry(**e) for e in data.get("entries", [])]
-            self.seen = float(data.get("seen") or 0)
-            self._repair()
+            self.state = MindState(
+                summary=data.get("summary") or {},
+                episodes=[Episode(**e) for e in data.get("episodes", [])],
+                facts=[Fact(**f) for f in data.get("facts", [])],
+                focus=data.get("focus") or [], screen_until=float(data.get("screen_until") or 0),
+                scratch=data.get("scratch") or [])
+            self.screen_text = data.get("screen_text") or ""
+            self._repair_scratch()
         except (ValueError, TypeError) as error:
-            log.warning("focus context unreadable, starting fresh: %s", error)
-            self.entries = []
+            log.warning("mind context unreadable, starting fresh: %s", error)
+            self.state = MindState()
 
     def save(self):
-        payload = json.dumps({"entries": [asdict(e) for e in self.entries], "seen": self.seen}, ensure_ascii=False)
+        payload = {**asdict(self.state), "screen_text": self.screen_text}
         with self.store.db:
-            self.store.db.execute("INSERT OR REPLACE INTO focus_context (scope, payload) VALUES (?, ?)",
-                                  (self.scope, payload))
+            self.store.db.execute("INSERT OR REPLACE INTO focus_mind (id, payload) VALUES (1, ?)",
+                                  (json.dumps(payload, ensure_ascii=False),))
 
-    def _repair(self):
-        """Every assistant tool call must be followed by its tool result (an interrupted run may not be)."""
-        fixed: list[Entry] = []
-        for i, entry in enumerate(self.entries):
-            fixed.append(entry)
-            if entry.role == "assistant" and entry.tool_calls:
-                answered = {e.tool_call_id for e in self.entries[i + 1:] if e.role == "tool"}
-                for call in entry.tool_calls:
+    def _repair_scratch(self):
+        """Every tool call needs its result (a crash mid-call may leave one missing)."""
+        fixed = []
+        scratch = self.state.scratch
+        for i, m in enumerate(scratch):
+            fixed.append(m)
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                answered = {x.get("tool_call_id") for x in scratch[i + 1:] if x.get("role") == "tool"}
+                for call in m["tool_calls"]:
                     if call["id"] not in answered:
-                        fixed.append(Entry("tool", json.dumps({"error": "被中断，没有结果"}, ensure_ascii=False),
-                                           tool_call_id=call["id"], kind="tool"))
-        self.entries = fixed
+                        fixed.append({"role": "tool", "tool_call_id": call["id"],
+                                      "content": json.dumps({"error": "被中断，没有结果"}, ensure_ascii=False)})
+        self.state.scratch = fixed
 
-    # -- adding -----------------------------------------------------------------
-    def add_messages(self, messages: list[Message]):
-        """New lines on this chat's screen: one user entry, in time order."""
-        messages = sorted((m for m in messages if m.key == self.key), key=lambda m: m.ts)
+    # -- focus / screen -------------------------------------------------------------------
+    @property
+    def focus(self) -> Chat | None:
+        return tuple(self.state.focus) if self.state.focus else None
+
+    def open(self, key: Chat, new: list[Message]):
+        """Look at a chat. Same chat: new lines go into scratch. Another chat: close the old
+        session (condensed into an episode) and draw this chat's screen."""
+        key = tuple(key)
+        if self.focus == key and self.screen_text:
+            fresh = [m for m in new if m.ts > self.state.screen_until]
+            if fresh:
+                self.add_lines(fresh)
+            return
+        if self.state.scratch:
+            self.close_session()
+        self.state.focus = list(key)
+        history = self.store.recent(key, self.SCREEN_MESSAGES)
+        lines, used = [], 0
+        for m in reversed(history):
+            line = render_message(m)
+            if used + len(line) > self.SCREEN_CHARS and lines:
+                break
+            lines.append(line)
+            used += len(line)
+        lines.reverse()
+        last = history[-1] if history else None
+        title = (last.chat_title if last else "") or key[1]
+        kind = "群聊" if key[1].endswith("@chatroom") else "私聊"
+        head = f"[屏幕] 你打开了「{title}」（{kind}，chat={self.ids.of(key)}），下面是屏幕上的消息："
+        older = "（更早的消息没显示，需要就用 chat_history 翻）\n" if len(history) >= self.SCREEN_MESSAGES else ""
+        self.screen_text = head + "\n" + older + ("\n".join(lines) or "（还没有消息）")
+        self.state.screen_until = last.ts if last else 0.0
+
+    def add_lines(self, messages: list[Message]):
+        """New lines on the open screen while thinking."""
         if not messages:
             return
-        cid = self.ids.of(self.key)
-        lines = [render_message(m, cid, self.owner_name, with_chat=False) for m in messages]
-        self.seen = max(self.seen, messages[-1].ts)
-        self.entries.append(Entry("user", "\n".join(lines), chats=[cid], ts=messages[-1].ts))
+        messages = sorted(messages, key=lambda m: m.ts)
+        self.state.scratch.append({"role": "user", "content": "[新消息]\n" + "\n".join(render_message(m) for m in messages)})
+        self.state.screen_until = max(self.state.screen_until, messages[-1].ts)
 
-    def add_internal(self, text: str, chats: list[str] | None = None):
-        self.entries.append(Entry("user", text, chats=chats or [], kind="internal"))
+    def add_note(self, text: str):
+        self.state.scratch.append({"role": "user", "content": text})
 
-    def add_step(self, message: dict, chats: list[str]):
-        calls = message.get("tool_calls") or None
-        self.entries.append(Entry("assistant", message.get("content") or "", tool_calls=calls, chats=chats,
-                                  kind="planner"))
+    def add_step(self, message: dict):
+        out = {"role": "assistant", "content": message.get("content") or ""}
+        if message.get("tool_calls"):
+            out["tool_calls"] = message["tool_calls"]
+        self.state.scratch.append(out)
 
-    def add_result(self, call_id: str, result, chats: list[str]):
+    def add_result(self, call_id: str, result):
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-        self.entries.append(Entry("tool", text[:6000], tool_call_id=call_id, chats=chats, kind="tool"))
+        self.state.scratch.append({"role": "tool", "tool_call_id": call_id, "content": text[:6000]})
 
-    # -- reading ----------------------------------------------------------------
-    def size(self) -> int:
-        return sum(e.size() for e in self.entries)
+    # -- end of a session: scratch → episode + facts (rule-based, no model call) -----------
+    def close_session(self, title: str | None = None):
+        scratch = self.state.scratch
+        if not scratch:
+            return
+        key = self.focus
+        if title is None:
+            last = self.store.recent(key, 1) if key else []
+            title = (last[-1].chat_title if last else "") or (key[1] if key else "自己")
+        thought = ""
+        actions = []
+        calls = {}
+        for m in scratch:
+            if m.get("role") == "assistant":
+                if m.get("content"):
+                    thought = m["content"]
+                for c in m.get("tool_calls") or []:
+                    calls[c["id"]] = c["function"]
+            elif m.get("role") == "tool" and m.get("tool_call_id") in calls:
+                fn = calls[m["tool_call_id"]]
+                name = fn["name"]
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                try:
+                    result = json.loads(m["content"])
+                except json.JSONDecodeError:
+                    result = m["content"]
+                actions.append(self._action_note(name, args, result))
+                self._remember_fact(name, args, result)
+        parts = [p for p in [thought.strip()[:200], "；".join(a for a in actions if a)] if p]
+        if parts:
+            self.state.episodes.append(Episode(time.time(), title, "；".join(parts)))
+        self.state.scratch = []
 
-    def wire(self) -> list[dict]:
-        out = [e.wire() for e in self.entries]
-        # Chat APIs want alternating turns; merge consecutive user entries.
-        merged: list[dict] = []
-        for m in out:
-            if merged and m["role"] == "user" and merged[-1]["role"] == "user":
-                merged[-1] = {"role": "user", "content": merged[-1]["content"] + "\n\n" + m["content"]}
-            else:
-                merged.append(m)
-        return merged
+    @staticmethod
+    def _short(value, n: int = 120) -> str:
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        return text if len(text) <= n else text[:n] + "…"
 
-    def header(self, cfg) -> str:
-        """Which chat this is (the top bar of the screen)."""
-        last = self.store.recent(self.key, 1)
-        title = (last[-1].chat_title if last else "") or self.key[1]
-        kind = "群聊" if self.key[1].endswith("@chatroom") else "私聊"
-        notes = cfg.contacts.get(":".join(self.key), {}).get("notes", "")
-        return f"你现在打开的是「{title}」（{kind}，chat={self.ids.of(self.key)}）{' · ' + notes if notes else ''}"
+    def _action_note(self, name: str, args: dict, result) -> str:
+        error = isinstance(result, dict) and result.get("error")
+        if name == "reply":
+            lines = result.get("lines") if isinstance(result, dict) else None
+            return f"说了：{' / '.join(lines)}" if lines else f"想说但没发（{self._short(error, 60)}）"
+        if name == "wait":
+            return ""
+        if error:
+            return f"{name} 失败：{self._short(error, 80)}"
+        key_arg = args.get("query") or args.get("code") or args.get("concept") or args.get("text") or args.get("name") or ""
+        return f"{name}({self._short(key_arg, 50)}) → {self._short(result, 120)}"
 
-    # -- compaction (MaiBot context_compaction_focus) ------------------------------
-    def needs_compaction(self) -> bool:
-        return self.size() > self.budget_chars
+    def _remember_fact(self, name: str, args: dict, result):
+        if not isinstance(result, dict) or result.get("error"):
+            return
+        if name == "web_search":
+            self.add_fact(args.get("query", ""), result.get("answer", ""),
+                          ", ".join(s.get("url", "") for s in result.get("sources", [])[:2]))
+        elif name == "web_lookup":
+            self.add_fact(args.get("query", ""), result.get("quote", ""), result.get("source", ""))
+        elif name == "python" and result.get("output"):
+            self.add_fact("跑代码：" + self._short(args.get("code", ""), 60), self._short(result["output"], 300), "python")
 
-    def split_for_compaction(self) -> tuple[list[Entry], list[Entry]]:
-        """Oldest entries to fold, newest to keep; never split a tool call from its results."""
-        kept, total = [], 0
-        for entry in reversed(self.entries):
-            total += entry.size()
-            kept.append(entry)
-            if total >= self.keep_chars and entry.role in ("user",) and entry.kind != "summary":
+    def add_fact(self, topic: str, conclusion: str, source: str = ""):
+        topic, conclusion = str(topic).strip(), str(conclusion).strip()
+        if not topic or not conclusion:
+            return
+        self.state.facts = [f for f in self.state.facts if f.topic != topic]
+        self.state.facts.append(Fact(time.time(), topic[:120], conclusion[:500], source[:200]))
+        while sum(len(f.topic) + len(f.conclusion) for f in self.state.facts) > self.FACT_BUDGET * 4:
+            self.state.facts.pop(0)
+
+    # -- rendering --------------------------------------------------------------------------
+    def relevant_facts(self) -> list[Fact]:
+        if not self.state.facts:
+            return []
+        probe = _grams(self.screen_text[-2000:] + " ".join(m.get("content", "")[-400:] for m in self.state.scratch[-4:]))
+        scored = sorted(((sum((probe & _grams(f.topic + f.conclusion)).values()), f) for f in self.state.facts),
+                        key=lambda x: (x[0], x[1].ts), reverse=True)
+        out, used = [], 0
+        for score, fact in scored:
+            if score < 3:
                 break
-        kept.reverse()
-        old = self.entries[: len(self.entries) - len(kept)]
-        return old, kept
+            used += len(fact.topic) + len(fact.conclusion)
+            if used > self.FACT_BUDGET:
+                break
+            out.append(fact)
+        return out
 
-    async def compact(self, llm) -> bool:
-        old, kept = self.split_for_compaction()
+    def memory_block(self, people: str) -> str:
+        """People + facts + what happened (modules 2–4) as one message."""
+        parts = []
+        if people:
+            parts.append("[人物] " + people)
+        facts = self.relevant_facts()
+        if facts:
+            parts.append("[之前查到/知道的]\n" + "\n".join(
+                f"- {f.topic}：{f.conclusion}" + (f"（{f.source}）" if f.source else "") for f in facts))
+        summary = self.state.summary
+        labels = {"topics": "当前话题", "background": "关键背景", "progress": "进展与结论",
+                  "pending": "未完事项", "agreements": "对话约定"}
+        folded = [f"{label}：" + "；".join(summary[k]) for k, label in labels.items() if summary.get(k)]
+        if folded:
+            parts.append("[较早的事（摘要，不是原话）]\n" + "\n".join(folded))
+        if self.state.episodes:
+            parts.append("[之前发生了什么]\n" + "\n".join(
+                f"- {time.strftime('%H:%M', time.localtime(e.ts))} 在「{e.chat}」：{e.text}"
+                for e in self.state.episodes[-40:]))
+        return "\n\n".join(parts) or "[记忆] （还没有）"
+
+    def wire(self, system: str, people: str, tail: str) -> list[dict]:
+        out = [{"role": "system", "content": system},
+               {"role": "user", "content": self.memory_block(people) + "\n\n" + (self.screen_text or "[屏幕] 没有打开的聊天")}]
+        for m in self.state.scratch:
+            if out[-1]["role"] == "user" and m["role"] == "user":
+                out[-1] = {"role": "user", "content": out[-1]["content"] + "\n\n" + m["content"]}
+            else:
+                out.append(dict(m))
+        if out[-1]["role"] == "user":
+            out[-1] = {"role": "user", "content": out[-1]["content"] + "\n\n" + tail}
+        else:
+            out.append({"role": "user", "content": tail})
+        return out
+
+    def size(self) -> int:
+        return (len(self.screen_text) + sum(len(json.dumps(m, ensure_ascii=False)) for m in self.state.scratch)
+                + sum(len(e.text) for e in self.state.episodes))
+
+    # -- folding episodes (MaiBot context_compaction) ------------------------------------------
+    def needs_fold(self) -> bool:
+        return sum(len(e.text) + 20 for e in self.state.episodes) > self.EPISODE_BUDGET
+
+    async def fold(self, llm) -> bool:
+        keep = 12
+        old, new = self.state.episodes[:-keep], self.state.episodes[-keep:]
         if not old:
             return False
-        sources = {self.ids.of(self.key): self.key[1]}
-        material = []
-        for e in old:
-            if e.role == "assistant" and e.tool_calls:
-                material.append("[我调用了工具] " + "; ".join(
-                    f"{c['function']['name']}({c['function'].get('arguments', '')[:300]})" for c in e.tool_calls))
-            elif e.role == "assistant":
-                if e.content:
-                    material.append(f"[我的想法] {e.content[:400]}")
-            elif e.role == "tool":
-                material.append(f"[工具结果] {e.content[:600]}")
-            else:
-                material.append(e.content)
-        prompt = json.dumps({"conversation_sources": sources, "material": material}, ensure_ascii=False)
+        material = [f"{time.strftime('%m-%d %H:%M', time.localtime(e.ts))} 在「{e.chat}」：{e.text}" for e in old]
+        prompt = json.dumps({"old_summary": self.state.summary, "material": material}, ensure_ascii=False)
         try:
             raw = await llm.complete(prompts.COMPACTION, prompt)
             data = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
             if not isinstance(data, dict):
                 raise ValueError("summary is not an object")
-        except Exception as error:   # keep the context as it was; try again next turn
-            log.warning("focus compaction failed: %s", error)
+        except Exception as error:
+            log.warning("mind fold failed: %s", error)
             return False
-        labels = {"topics": "当前话题", "background": "关键背景", "progress": "进展与结论",
-                  "pending": "未完事项", "agreements": "对话约定"}
-        lines = ["[较早内容的摘要，不是原话；需要原话用 chat_history 翻]"]
-        for field_name, label in labels.items():
-            items = [str(x) for x in data.get(field_name) or []]
-            if items:
-                lines.append(f"{label}：\n" + "\n".join(f"- {x}" for x in items))
-        summary = Entry("user", "\n".join(lines), kind="summary",
-                        chats=sorted({c for e in old for c in e.chats}))
-        self.entries = [summary, *kept]
-        self._repair()
+        self.state.summary = {k: [str(x) for x in data.get(k) or []][:12]
+                              for k in ("topics", "background", "progress", "pending", "agreements")}
+        self.state.episodes = new
         return True
