@@ -295,6 +295,7 @@ class FocusLoop:
                     self.mind.add_note(prompts.REPLAN)
                     self.event("joined", {"chat": list(key)})
                 tail = self.tail(key)
+                self.mind._repair_scratch()
                 request = self.mind.wire(self.system(), self.people(key), tail)
                 tools = self.tools.specs()
                 self.store.trace(self.turn_id, MAIN, "planner_request", {
@@ -353,6 +354,12 @@ class FocusLoop:
             result = {"error": f"参数不对：{error}"}
         except ValueError as error:
             result = {"error": str(error)}
+        except asyncio.CancelledError:
+            self.mind.add_result(call["id"], {"error": "被打断了"})
+            raise
+        except Exception as error:   # a failing tool must still answer its call, or the context breaks
+            log.exception("focus tool %s failed", name)
+            result = {"error": f"{name} 出错了：{type(error).__name__}: {error}"[:400]}
         self.mind.add_result(call["id"], result)
         self.store.trace(self.turn_id, MAIN, "tool", {"tool": name, "args": args, "result": result,
                                                       "seconds": round(time.time() - started, 2)})

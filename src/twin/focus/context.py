@@ -152,17 +152,22 @@ class MindContext:
                                   (json.dumps(payload, ensure_ascii=False),))
 
     def _repair_scratch(self):
-        """Every tool call needs its result (a crash mid-call may leave one missing)."""
-        fixed = []
+        """Every tool call must be followed directly by its results (a crash may leave one missing,
+        or a note may have slipped in between): rebuild that order."""
         scratch = self.state.scratch
-        for i, m in enumerate(scratch):
+        results = {m.get("tool_call_id"): m for m in scratch if m.get("role") == "tool"}
+        fixed, used = [], set()
+        for m in scratch:
+            if m.get("role") == "tool":
+                continue
             fixed.append(m)
             if m.get("role") == "assistant" and m.get("tool_calls"):
-                answered = {x.get("tool_call_id") for x in scratch[i + 1:] if x.get("role") == "tool"}
                 for call in m["tool_calls"]:
-                    if call["id"] not in answered:
-                        fixed.append({"role": "tool", "tool_call_id": call["id"],
-                                      "content": json.dumps({"error": "被中断，没有结果"}, ensure_ascii=False)})
+                    result = results.get(call["id"]) or {
+                        "role": "tool", "tool_call_id": call["id"],
+                        "content": json.dumps({"error": "被中断，没有结果"}, ensure_ascii=False)}
+                    fixed.append(result)
+                    used.add(call["id"])
         self.state.scratch = fixed
 
     # -- focus / screen -------------------------------------------------------------------
