@@ -224,6 +224,8 @@ class Bridge:
         self.app.get("/api/turn")(self.api_turn)
         self.app.get("/api/status")(self.api_status)
         self.app.get("/api/settings")(self.api_settings)
+        from .brain import mount as mount_brain
+        mount_brain(self.app, hub.brain)
         self.app.post("/api/settings")(self.api_save_settings)
         self.app.middleware("http")(self._guard)
 

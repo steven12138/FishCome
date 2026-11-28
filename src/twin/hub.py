@@ -42,6 +42,9 @@ class Hub:
         # those messages were seen or answered elsewhere since.
         agent.store.prune_attention(time.time() - 2 * 3600)
         self._last_owner: dict[Chat, Message] = {}
+        from .brain import Brain
+        self.brain = Brain(self)
+        agent.store.on_media_update = self.brain.media_updated
         self.closed = False
         self._tasks: set[asyncio.Task] = set()
 
@@ -92,6 +95,13 @@ class Hub:
             # Remember the contact's request itself, so the mode doesn't lapse when the
             # message scrolls out of the recent window.
             self.agent.store.set_cat_mode(message.key, switch == "on", ts=message.ts)
+        if self.brain.routes(message.key):
+            # An outside brain (MaiBot) decides and writes replies here; it sees every message,
+            # the owner's own included. Twin keeps the owner-takeover clock.
+            self.brain.publish(message)
+            if message.outgoing and not message.by_agent and message.channel == "wechat":
+                self._owner_spoke(message)
+            return
         if message.outgoing:
             if (message.channel == "wechat" and message.chat_id == "filehelper"
                     and message.chat_id == self.agent.cfg.wechat.sandbox_chat and not message.by_agent):

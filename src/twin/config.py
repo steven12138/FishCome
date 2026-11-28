@@ -138,6 +138,14 @@ class AgentConfig:
 
 
 @dataclass
+class BrainConfig:
+    """Who decides and writes replies: Twin's own agent, or MaiBot through /api/brain."""
+    engine: str = "twin"          # twin | maibot
+    chats: list[str] = field(default_factory=list)  # "channel:chat" or bare chat ids; empty = every chat
+    stale_recheck: bool = True    # refuse a send when newer messages arrived after what the brain saw
+
+
+@dataclass
 class ExplorationConfig:
     interests: list[str] = field(default_factory=list)
     start_urls: list[str] = field(default_factory=list)
@@ -160,6 +168,7 @@ class Config:
     agent: AgentConfig = field(default_factory=AgentConfig)
     mind: MindConfig = field(default_factory=MindConfig)
     exploration: ExplorationConfig = field(default_factory=ExplorationConfig)
+    brain: BrainConfig = field(default_factory=BrainConfig)
     rhythm: dict[str, Any] = field(default_factory=dict)
     contacts: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-contact overrides: tier, notes, rhythm
 
@@ -195,6 +204,7 @@ def load_config(root: Path | None = None) -> Config:
     _fill(cfg.agent, raw.get("agent", {}))
     _fill(cfg.mind, raw.get("mind", {}))
     _fill(cfg.exploration, raw.get("exploration", {}))
+    _fill(cfg.brain, raw.get("brain", {}))
     cfg.rhythm = raw.get("rhythm", {})
     cfg.contacts = raw.get("contacts", {})
     return cfg

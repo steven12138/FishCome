@@ -14,6 +14,7 @@ Chat = tuple[str, str]
 class Store:
     def __init__(self, path: Path):
         self.path = path
+        self.on_media_update = None   # callback(key, msg_id) when a late picture is attached
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=3000")
@@ -123,6 +124,11 @@ class Store:
         with self.db:
             self.db.execute("UPDATE messages SET payload=? WHERE rowid=?",
                             (json.dumps(data, ensure_ascii=False), row[0]))
+        if self.on_media_update:
+            try:
+                self.on_media_update(key, msg_id)
+            except Exception:  # a listener must not break the channel's write
+                pass
         return True
 
     def preview(self, message: Message):
