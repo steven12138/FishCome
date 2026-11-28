@@ -218,10 +218,13 @@ class Sandbox:
                     break
                 time.sleep(0.1)
             env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.bus}"
-        launcher = subprocess.Popen(
-            [str(LAUNCHER), "--data", str(self.data), "--no-callout",
-             "--binds-config", str(self.root / "binds.list"), "--ime", config.ime],
-            env=env, stdin=subprocess.DEVNULL, cwd=str(self.data / "home"))
+        def launch():
+            return subprocess.Popen(
+                [str(LAUNCHER), "--data", str(self.data), "--no-callout",
+                 "--binds-config", str(self.root / "binds.list"), "--ime", config.ime],
+                env=env, stdin=subprocess.DEVNULL, cwd=str(self.data / "home"))
+
+        launcher = launch()
         self._write_state(supervisor_pid=os.getpid(), launcher_pid=launcher.pid, started=time.time(),
                           dbus=config.dbus, keys={}, account=None, logged_in=False)
         log.info("沙盒 %s 已启动 launcher=%s", self.name, launcher.pid)
@@ -238,8 +241,35 @@ class Sandbox:
         key_thread = threading.Thread(target=self._trap_keys, args=(stopping, key_seconds), daemon=True)
         key_thread.start()
         account = None
+        launched_at = time.time()
+        clicked_at = 0.0
+        restarts: list[float] = []
         try:
-            while not stopping.is_set() and launcher.poll() is None:
+            while not stopping.is_set():
+                if launcher.poll() is not None:
+                    # WeChat went away without being asked to (a crash): bring it back, with backoff,
+                    # but never loop forever on a client that keeps crashing.
+                    now = time.time()
+                    restarts = [t for t in restarts if t > now - 3600]
+                    if len(restarts) >= 5:
+                        log.error("沙盒 %s 的微信一小时内崩溃 %d 次，不再自动重启", self.name, len(restarts))
+                        break
+                    delay = (10, 30, 60, 120, 300)[len(restarts)]
+                    log.warning("沙盒 %s 的微信退出了（code %s），%d 秒后自动重启", self.name, launcher.returncode, delay)
+                    self._write_state(wechat_pid=None, account=None, logged_in=False, crashed=now)
+                    if stopping.wait(delay):
+                        break
+                    restarts.append(time.time())
+                    account = None
+                    launcher = launch()
+                    launched_at = time.time()
+                    self._write_state(launcher_pid=launcher.pid, restarted=launched_at, restarts=len(restarts))
+                    log.info("沙盒 %s 已重启 launcher=%s", self.name, launcher.pid)
+                    if not key_thread.is_alive():
+                        key_thread = threading.Thread(target=self._trap_keys, args=(stopping, key_seconds),
+                                                      daemon=True)
+                        key_thread.start()
+                    continue
                 pids = self.instance.pids()
                 storage = open_storage(pids[0]) if len(pids) == 1 else None
                 now_account = Instance.owner_of(storage) if storage else None
@@ -254,6 +284,10 @@ class Sandbox:
                         key_thread = threading.Thread(target=self._trap_keys, args=(stopping, key_seconds),
                                                       daemon=True)
                         key_thread.start()
+                if (not account and len(pids) == 1 and time.time() - launched_at > 6
+                        and time.time() - clicked_at > 30):
+                    clicked_at = time.time()
+                    self._auto_login()
                 stopping.wait(2.0)
         finally:
             if launcher.poll() is None:
@@ -271,6 +305,20 @@ class Sandbox:
             self._write_state(supervisor_pid=None, wechat_pid=None, logged_in=False, stopped=time.time())
             log.info("沙盒 %s 已停止", self.name)
         return 0
+
+    def _auto_login(self):
+        """The remembered-account window shows "Log In": click it like a person would
+        (the phone may still be asked to confirm). A QR window is left alone."""
+        try:
+            from .qr import confirm_login, login_button
+            label = login_button(self.instance)
+            if not label:
+                return
+            result = confirm_login(self.instance)
+            log.info("沙盒 %s 自动点了登录按钮「%s」：%s", self.name, label, result)
+            self._write_state(auto_login=time.time(), auto_login_result=str(result)[:200])
+        except Exception as error:   # never let a UI hiccup take the supervisor down
+            log.warning("沙盒 %s 自动点登录失败：%s", self.name, error)
 
     def _trap_keys(self, stopping: threading.Event, seconds: float):
         """Hold the SQLCipher derive breakpoint until the account has all needed keys."""

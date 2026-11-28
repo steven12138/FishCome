@@ -33,7 +33,8 @@ from .tools import Toolbox
 log = logging.getLogger(__name__)
 MAX_ROUNDS = 8
 MAIN = ("focus", "main")
-SCRATCH_BUDGET = 14000
+SCRATCH_BUDGET = 14000      # this session's thinking/tool results; over it, condense and redraw
+PEOPLE_BUDGET = 1500        # people module
 CHAT_TOOLS = {"chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
               "pip_install", "python_reset", "draw_meme", "note_todo", "done_todo", "tell_owner", "recall",
               "discover_tools"}
@@ -85,7 +86,10 @@ class FocusLoop:
         self.busy = False
         self.closed = False
         self.deferred: list[Message] = []
-        self.loaded_tools: list[str] = []       # opened with discover_tools; cleared when the session ends       # lines seen mid-step; added after the step's tool results
+        self.loaded_tools: list[str] = []       # opened with discover_tools; cleared when the session ends
+        self.attending: tuple | None = None     # chat kept open after replying, waiting for an answer
+        self.attending_until = 0.0
+        self.last_urge = time.time()       # lines seen mid-step; added after the step's tool results
 
     # -- lifecycle ----------------------------------------------------------------------
     def ensure_running(self):
@@ -119,9 +123,12 @@ class FocusLoop:
         self.pending.setdefault(m.key, []).append(m)
         deb = self.debouncers.setdefault(m.key, Debouncer())
         direct = m.mentions_me or m.reply_to_me or not m.is_group
+        watching = self.attending == m.key and time.time() < self.attending_until
         reason = deb.observe(author=m.sender_id or m.sender_name, arrival=m.ts, now=time.time(),
                              is_bare_image=m.kind == "image" and not m.quote, is_pure_emoji=m.kind == "sticker",
-                             at_me=direct, is_group=m.is_group)
+                             at_me=direct, is_group=m.is_group, mode="fast" if watching else "natural")
+        if watching:
+            reason += "；我正看着这个聊天"
         self.event("notice", {"chat": list(m.key), "title": m.chat_title, "who": m.sender_name,
                               "text": m.render(80), "debounce": reason,
                               "due_in": round((deb.deadline or 0) - time.time(), 2)})
@@ -159,8 +166,33 @@ class FocusLoop:
         def pressing(key):
             msgs = self.pending.get(key, [])
             direct = key in self.internal_due or any(m.mentions_me or m.reply_to_me or not m.is_group for m in msgs)
-            return (0 if direct else 1, min((m.ts for m in msgs), default=now))
+            watching = key == self.attending and now < self.attending_until
+            return (0 if watching else 1 if direct else 2, min((m.ts for m in msgs), default=now))
         return sorted(due, key=pressing)
+
+    def maybe_urge(self, now: float):
+        """Idle and awake for long: the wish to talk to someone builds up (needs that grow with
+        silence and drop after talking — dsh-companion-heartbeat). Rarely, it acts on it."""
+        idle = now - self.last_activity
+        if idle < 3 * 3600 or now - self.last_urge < 3 * 3600 or self.asleep() or self.busy:
+            return
+        initiative = getattr(self.hub, "initiative", None)
+        life = getattr(self.hub, "life", None)
+        if initiative is None or (life and getattr(life, "resting", False)):
+            return
+        import random
+        if random.random() > min(0.9, idle / (12 * 3600)):
+            self.last_urge = now
+            return
+        self.last_urge = now
+        hours = int(idle // 3600)
+        try:
+            task = asyncio.get_running_loop().create_task(
+                initiative.consider(f"有 {hours} 个小时没跟人说话了，有点想找人聊聊"))
+            self.memory._tasks.add(task)
+            task.add_done_callback(self.memory._tasks.discard)
+        except RuntimeError:
+            pass
 
     def take(self, key) -> list[Message]:
         msgs = self.pending.pop(key, [])
@@ -182,6 +214,7 @@ class FocusLoop:
             due = self.due_chats(now)
             if not due:
                 self.memory.maybe_reflect(self.mind.state.episodes, now - self.last_activity)
+                self.maybe_urge(now)
                 deadline = self.next_deadline()
                 if self.asleep() and any(self.pending.values()):
                     deadline = time.time() + 60       # check again whether it woke up
@@ -253,7 +286,7 @@ class FocusLoop:
                     parts.append(f"{m.sender_name}：{note[:200]}")
                 elif self.store.recent(private, 1):
                     parts.append(f"{m.sender_name}：和你有私聊")
-        return "\n".join(parts)
+        return "\n".join(parts)[:PEOPLE_BUDGET]
 
     def tail(self, key) -> str:
         from ..agent import _clocks
@@ -489,6 +522,8 @@ class FocusLoop:
                 return {"error": f"发到一半停下：{reason}", "sent": i}
             await self.hub.deliver(target, line)
         self.event("reply", {"chat": list(key), "lines": out, "preview": self.hub.is_preview(*key)})
+        # Like a person after sending: keep the chat open a little while for the answer.
+        self.attending, self.attending_until = key, time.time() + (60 if key[1].endswith("@chatroom") else 120)
         return len(out)
 
     async def send_image(self, key, path: str) -> str:

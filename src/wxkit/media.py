@@ -511,11 +511,32 @@ class MediaStore:
                     raw = plain
         if raw is None:
             return None
+        self._keep_original(info.md5, raw)
         try:
             return self._write_still(out, raw)
         except (OSError, ValueError) as error:
             log.warning("微信表情解码失败 %s: %s", info.md5, error)
             return None
+
+    def _keep_original(self, md5: str, raw: bytes):
+        """The sticker file as it came (animated GIF/PNG/WebP), for sending it again as itself."""
+        ext = (".gif" if raw.startswith(b"GIF8") else ".png" if raw.startswith(b"\x89PNG") else
+               ".webp" if raw[8:12] == b"WEBP" else ".jpg" if raw.startswith(b"\xff\xd8") else "")
+        if not ext:
+            return          # wxgf etc.: no file WeChat would take back as a picture
+        try:
+            path = self._out(f"{md5}_orig{ext}")
+            if not path.exists():
+                path.write_bytes(raw)
+        except OSError as error:
+            log.info("表情原件保存失败 %s: %s", md5, error)
+
+    def sticker_original(self, md5: str) -> Path | None:
+        for ext in (".gif", ".png", ".webp", ".jpg"):
+            path = self.cache / f"{md5}_orig{ext}"
+            if path.is_file():
+                return path
+        return None
 
     def video(self, md5: str, ts_ms: int) -> Path | None:
         out = self._out(f"{md5}_v.jpg")

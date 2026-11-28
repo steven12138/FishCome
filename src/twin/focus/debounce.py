@@ -52,7 +52,7 @@ class Debouncer:
     def observe(self, *, author: str, arrival: float, now: float, is_bare_image: bool = False,
                 is_pure_emoji: bool = False, at_me: bool = False, mode: str = "natural",
                 is_group: bool = False) -> str:
-        waits = (GROUP_WAIT_PROFILES if is_group else WAIT_PROFILES)[mode]
+        waits = (GROUP_WAIT_PROFILES if is_group else WAIT_PROFILES).get(mode, WAIT_PROFILES["natural"])
         previous_arrival, previous_author = self.last_arrival, self.last_author
         if self.last_arrival is not None:
             arrival = max(arrival, self.last_arrival)

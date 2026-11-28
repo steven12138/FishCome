@@ -111,8 +111,10 @@ class MindState:
 
 
 class MindContext:
-    EPISODE_BUDGET = 6000      # chars of episode notes before folding into the summary
-    FACT_BUDGET = 1800
+    # Budgets per module (chars): each module has its own update / clear rule, see the module docstring.
+    EPISODE_BUDGET = 6000      # episode notes before folding into the five-part summary
+    FACT_BUDGET = 1800         # relevant facts shown
+    RECALL_LIMIT = 6           # recalled memories shown (involuntary + cue)
     SCREEN_MESSAGES = 30
     SCREEN_CHARS = 7000
 
@@ -420,6 +422,7 @@ class MindContext:
         if self.memory is not None and (now := self.memory.self_now()):
             parts.append(f"[我最近的状况] {now}")
         if self.recalled:
+            self.recalled = self.recalled[:self.RECALL_LIMIT]
             parts.append("[想起来的事（以前的，不一定和现在有关）]\n" + "\n".join(f"- {x}" for x in self.recalled))
         summary = self.state.summary
         labels = {"topics": "当前话题", "background": "关键背景", "progress": "进展与结论",

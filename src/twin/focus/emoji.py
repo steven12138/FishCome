@@ -14,8 +14,25 @@ def _grams(text: str) -> Counter:
     return Counter(s[i:i + 2] for i in range(len(s) - 1)) + Counter(s)
 
 
+def sendable(path: Path) -> Path | None:
+    """The sticker as it came if we kept it; otherwise the still only if it is one frame
+    (the recognition copy of an animated sticker is a strip of frames side by side)."""
+    md5 = path.stem.removesuffix("_w")
+    for ext in (".gif", ".png", ".webp", ".jpg"):
+        original = path.with_name(f"{md5}_orig{ext}")
+        if original.is_file():
+            return original
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            width, height = image.size
+        return path if width <= 2.2 * height else None
+    except (OSError, ValueError):
+        return None
+
+
 def library(store, media_dir: Path, limit: int = 400) -> list[tuple[str, str]]:
-    """(path, description) of received stickers that are on disk, newest first, one per file."""
+    """(sendable path, description) of received stickers that are on disk, newest first, one per file."""
     rows = store.db.execute(
         "SELECT payload FROM messages WHERE json_extract(payload,'$.kind')='sticker' "
         "AND json_extract(payload,'$.media')!='' ORDER BY ts DESC LIMIT ?", (limit * 3,)).fetchall()
@@ -26,7 +43,10 @@ def library(store, media_dir: Path, limit: int = 400) -> list[tuple[str, str]]:
         if path.name in seen or path.parent != media_dir or not path.is_file() or not data.get("text"):
             continue
         seen.add(path.name)
-        out.append((str(path), data["text"]))
+        send = sendable(path)
+        if send is None:
+            continue
+        out.append((str(send), data["text"]))
         if len(out) >= limit:
             break
     return out
