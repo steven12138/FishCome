@@ -433,6 +433,11 @@ def mount(app, brain: Brain):
             "focus": list(key) if key else None,
             "focus_title": loop.tools._title(key) if key and key != ("focus", "main") else "（没开聊天）",
             "wait_until": loop.wait_until, "consecutive_waits": loop.consecutive_waits,
+            "loaded_tools": list(loop.loaded_tools),
+            "attending": (loop.tools._title(loop.attending) if loop.attending and now < loop.attending_until else None),
+            "attending_until": loop.attending_until if loop.attending and now < loop.attending_until else None,
+            "warmth": [{"person": p, "value": round(v * 0.5 ** ((now - t) / (3 * 86400)), 2)}
+                       for p, v, t in brain.store.db.execute("SELECT person, value, ts FROM focus_warmth ORDER BY ts DESC LIMIT 12")],
             "mood": round(loop.memory.mood(), 3), "mood_words": loop.memory.mood_words(),
             "pending": [{"chat": list(k), "title": (v[-1].chat_title or k[1]) if v else k[1], "count": len(v),
                          "due_in": round((loop.debouncers[k].deadline or now) - now, 1) if k in loop.debouncers else None}
