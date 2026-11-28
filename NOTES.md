@@ -14,6 +14,61 @@
 
 **最新交接和计划**：完整需求、已完成、运行状态、全量 fork Open WebUI 方案见 [docs/HANDOFF-2026-11-26.md](docs/HANDOFF-2026-11-26.md)；群聊动态相关性、接管状态机和分阶段计划见 [docs/PLAN-twin-ui.md](docs/PLAN-twin-ui.md)。本轮已实现群聊 relevance、TakeoverGate 核心、`/open` 免密码入口，`pytest` 39 passed；Open WebUI 源码已浅克隆在 `~/Documents/ddd/open-webui`，尚未改源码/构建。
 
+## 2026-11-28 凌晨：主循环重做——一个人、一份上下文（Claude）
+
+需求汇总在 [docs/REQUIREMENTS-2026-11-28.md](docs/REQUIREMENTS-2026-11-28.md)，方案在 [docs/PLAN-context-rework.md](docs/PLAN-context-rework.md)。
+
+**新主循环** `src/twin/focus/`，由 `[agent] loop = "focus"` 开启（小号已开；删掉这一行就回到旧流程）。按一个人收到消息时的过程来做：
+1. 注意到：MaiBot 的按聊天防抖（安静开批、活跃开批、同人续发、换人、裸图、@ 上限），不调用模型。
+2. 选聊天：一次只开一个聊天，私聊和 @ 我的优先，其余的作为通知横幅。
+3. 看和想：用一份分模块的上下文，调用一次 planner（deepseek-flash 原生工具调用），用了工具才会有第二轮。
+4. 说：replyer 只看目标聊天的对话，加上 planner 的局面分析、篇幅要求和本人原话示例，调用一次。
+5. 发之前瞄一眼：这期间对方说了新话，草稿就不发，新消息并入后重新想（不打断正在进行的调用）。
+6. 放下手机：这一轮的思考和工具结果压成一条经历和若干事实。
+
+**上下文只有一份，按模块各自管理**（`focus/context.py`）：
+- 设定：系统提示，固定不变，只出现一次。
+- 人物：当前聊天的人的印象和小档案，换聊天时换掉。
+- 想起来的事：长期记忆里自动浮现的条目。
+- 知道的事实：按相关度取，有预算上限。
+- 之前发生了什么：经历加五栏摘要，五栏折叠沿用 MaiBot 的 compaction。
+- 屏幕：当前聊天的原文，以消息库为准。
+- 这一轮在想、在做的：思考和工具调用过程。
+- 此刻：时间、在干嘛、心情、待办、横幅。
+
+旧流程每轮调用 4 次模型（决策、表达、自审、口吻），每次都带一遍 persona；现在每轮 1 次思考加 1 次说话。
+
+**记忆**（`focus/memory.py`）：
+- 长期记忆流：经历、事实、日记，带重要度。
+- 不自觉的回忆：按相关度、新近度、重要度打分；被想起过的条目遗忘得更慢。
+- 主动回忆：`recall` 工具。
+- 人物小档案：后台更新，有节流。
+- 心情：有半衰期。
+- 空闲时写日记。
+
+**工具**：
+- reply（附带局面分析、篇幅、可选原样内容、表情包）、wait
+- chat_history、open_chat、list_chats、search_messages
+- web_search：涉及事实先简单查一下。
+- web_lookup：浏览器读原文。
+- python、pip_install、python_reset：venv 沙盒，只装 wheel，只有装包这一步联网。
+- draw_meme：限额照旧。
+- note_todo、done_todo、tell_owner
+
+主动找人、life、owner 点“叫醒”或“参与讨论”都作为内部事件进入同一个循环。
+
+**观测**：
+- 接管台新增“主循环”页：左边是实时事件，右边是当前上下文的各个模块、人物小档案和长期记忆。
+- 接口：`/api/focus/state`、`/api/brain/timeline`。
+- 决策链能展开 planner 的完整输入输出和 replyer 的输出。
+
+**其他这一轮**：
+- 看图：主模型是 codex 时也会生成图片描述，codex 失败时用 DeepSeek。
+- 表情走 CDN 下载。
+- 文字回执不再沾上目标消息的图。
+- 不再用 systemd，改成 `scripts/agent.sh`。
+- MaiBot 源码在 `~/Documents/ddd/MaiBot`（`twin` 分支）作参考，不再单独运行。
+
 ## 2026-11-27 21:xx：接管台显示图片、图片晚到会补读、表情缓存密钥追踪（Claude）
 
 - **更早的聊天记录**：库里只有 bridge 见过的消息（每次启动对每个聊天镜像一次微信已加载的最多 200 条），所以接管台往上翻到头就停了（信息茅房只有 50 条）。现在：接管台消息列表顶部“从微信同步更早的消息”（`POST /api/sync_history`，`WeChat.sync_loaded`）把微信当前已加载的全部消息（上限 5000）里库里没有的旧消息补进来，游标之后的仍交给实时轮询；“显示更早”/滚到顶自动多取已存的（`/api/chat` 上限 500→5000）。用法：先在微信里把这个聊天往上翻，再点同步。完整历史仍要 `message_0.db` 的密钥（目前只有 session/contact 两把）。
