@@ -89,7 +89,8 @@ class FocusLoop:
         self.loaded_tools: list[str] = []       # opened with discover_tools; cleared when the session ends
         self.attending: tuple | None = None     # chat kept open after replying, waiting for an answer
         self.attending_until = 0.0
-        self.last_urge = time.time()       # lines seen mid-step; added after the step's tool results
+        self.last_urge = time.time()
+        self.last_todo_check = time.time()       # lines seen mid-step; added after the step's tool results
 
     # -- lifecycle ----------------------------------------------------------------------
     def ensure_running(self):
@@ -170,6 +171,20 @@ class FocusLoop:
             return (0 if watching else 1 if direct else 2, min((m.ts for m in msgs), default=now))
         return sorted(due, key=pressing)
 
+    def maybe_todos(self, now: float):
+        """Idle for a while with promises still open: think of them, like "oh right, I still have to…"."""
+        if now - self.last_activity < 20 * 60 or now - self.last_todo_check < 3600 or self.asleep() or self.busy:
+            return
+        stream = getattr(self.hub, "stream", None)
+        threads = stream.threads() if stream else []
+        self.last_todo_check = now
+        if not threads:
+            return
+        listed = "\n".join(f"- #{t['id']}（{t['since']}，{t['chat']}）{t['todo']}" for t in threads[:6])
+        self.internal("空下来了，想起还有答应了没办的事：\n" + listed +
+                      "\n能用工具办的就去办（比如去那个聊天问、查个东西），办完回原来的聊天说一声，再 done_todo；"
+                      "办不了或者已经不需要了也划掉。", None)
+
     def maybe_urge(self, now: float):
         """Idle and awake for long: the wish to talk to someone builds up (needs that grow with
         silence and drop after talking — dsh-companion-heartbeat). Rarely, it acts on it."""
@@ -215,6 +230,7 @@ class FocusLoop:
             if not due:
                 self.memory.maybe_reflect(self.mind.state.episodes, now - self.last_activity)
                 self.maybe_urge(now)
+                self.maybe_todos(now)
                 deadline = self.next_deadline()
                 if self.asleep() and any(self.pending.values()):
                     deadline = time.time() + 60       # check again whether it woke up
