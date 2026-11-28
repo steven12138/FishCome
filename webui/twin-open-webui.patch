@@ -906,10 +906,10 @@ index 0000000..980ac29
 +</div>
 diff --git a/src/lib/components/twin/LoopPanel.svelte b/src/lib/components/twin/LoopPanel.svelte
 new file mode 100644
-index 0000000..df0444b
+index 0000000..c66a2ef
 --- /dev/null
 +++ b/src/lib/components/twin/LoopPanel.svelte
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,187 @@
 +<script lang="ts">
 +	// The agent's main event loop, live: every stimulus and step (left) and the one
 +	// context it thinks with, module by module (right).
@@ -1011,6 +1011,8 @@ index 0000000..df0444b
 +				<div class="text-xs text-base-500">
 +					{state.busy ? '思考中' : '空闲'} · 在看「{state.focus_title}」 · 心情 {state.mood_words}
 +					{#if state.wait_until}· 等到 {clock(state.wait_until)}{/if}
++					{#if state.attending}· 正盯着「{state.attending}」到 {clock(state.attending_until)}{/if}
++					{#if state.loaded_tools?.length}· 手上的工具：{state.loaded_tools.join(', ')}{/if}
 +				</div>
 +			{:else if state}
 +				<div class="text-xs text-amber-600">主循环没开（[agent] loop = "focus"）</div>
@@ -1076,6 +1078,12 @@ index 0000000..df0444b
 +					{/if}
 +				</div>
 +			{/each}
++			{#if state.warmth?.length}
++				<div class="mb-2 rounded-xl border border-base-100 p-3 text-xs dark:border-base-850">
++					<div class="mb-1 font-medium">别人最近对我（热情 + / 冷淡 −）</div>
++					{#each state.warmth as w}<span class="mr-3">{w.person}: {w.value}</span>{/each}
++				</div>
++			{/if}
 +			<div class="mb-2 rounded-xl border border-base-100 p-3 text-xs dark:border-base-850">
 +				<div class="mb-1 font-medium">人物小档案</div>
 +				{#each state.profiles as p}<div class="py-0.5"><b>{p.name}</b>：{p.profile}</div>{:else}<div class="text-base-400">还没有</div>{/each}
