@@ -136,11 +136,12 @@ bot.run()
 | `GET /media/{chat}/{msg_id}?quality=hd\|thumb` | 图片、视频、表情或文件原件 |
 | `POST /send` `{to, text}`、`POST /send/image` `{to, path}` 或 multipart | 发送 |
 
-**让 Twin 用沙盒账号**：本机 `profiles/sandbox-agent/config.toml` 绑定 `sandbox:agent`，可以直接使用主号 `[agent].persona` 的口吻。小号有自己的数据目录和控制台，配置和消息库都位于 `profiles/sandbox-agent/`。微信沙盒登录后启动这两个服务。
+**让 Twin 用沙盒账号**：本机 `profiles/sandbox-agent/config.toml` 绑定 `sandbox:agent`，可以直接使用主号 `[agent].persona` 的口吻。小号有自己的数据目录和控制台，配置和消息库都位于 `profiles/sandbox-agent/`。微信沙盒登录后用 `scripts/agent.sh`（即 `TWIN_PROFILE=agent scripts/twin.sh`）启停小号的桥、控制台和浏览器容器，不用 systemd。
 
 ```sh
-systemd-run --user --collect --unit=twin-sandbox-agent "$PWD/scripts/twin-sandbox.sh"
-systemd-run --user --collect --unit=twin-sandbox-webui "$PWD/scripts/twin-sandbox.sh" webui
+scripts/agent.sh start            # 桥 8768 + 控制台 3001 + 浏览器容器 8771
+scripts/agent.sh restart bridge   # 只重启桥（会等正在发的回复说完）
+scripts/agent.sh status | logs | stop
 ```
 
 用 `http://localhost:8768/open` 打开小号控制台。已有其他程序连接这个沙盒微信时，先退出那个程序。小号的模型设置可在「设置 → 模型 → 模型服务」切换为 DeepSeek API 或 OpenAI（Codex / ChatGPT 登录）。两个模型字段分别保存。DeepSeek 用 `DEEPSEEK_API_KEY` 和 `deepseek-flash`。Codex 用 `codex login` 的 ChatGPT 会话，模型留空时用 CLI 默认值。配置「回复时直接看图」会在回复阶段传入这轮可用的图片、表情或视频抽帧。微信语音继续用客户端语音转文字。

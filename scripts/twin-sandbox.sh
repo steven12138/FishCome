@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run the small-account bridge in the foreground. systemd-run can supervise it.
+# Run the small-account bridge (or "webui") in the foreground. Started in the background by scripts/agent.sh.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
