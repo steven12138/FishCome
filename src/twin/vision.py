@@ -1,8 +1,9 @@
 """What an image looks like, in a line of text the agent can read.
 
-Uses the configured model endpoint when it accepts images (DeepSeek's
-OpenAI-compatible API does; so does Anthropic).  Results are cached by file
-name, which is the media md5, so a repeated sticker costs one call ever.
+Tries the configured model first, then the `[llm] fallback` entries, and uses the
+first one that can read images: DeepSeek / Anthropic / OpenAI-compatible APIs
+directly, Codex (ChatGPT login) through `codex exec --image`.  Results are cached
+by file name, which is the media md5, so a repeated sticker costs one call ever.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pathlib import Path
 import httpx
 
 from .config import Config
+from .llm.base import LLMError
 
 log = logging.getLogger(__name__)
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -51,11 +53,27 @@ class Vision:
         self.cache_path = cache_path or cfg.data_dir / "media" / "descriptions.json"
         self._cache: dict[str, str] | None = None
 
+    API_BACKENDS = ("deepseek", "anthropic", "openai_compat")
+    CLI_BACKENDS = ("codex_cli", "codex_oauth")
+
+    def candidates(self) -> list[tuple[str, str]]:
+        """(backend, model) pairs that can look at a picture, primary first."""
+        llm = self.cfg.llm
+        found = [(llm.backend, llm.selected_model)]
+        for entry in llm.fallback:
+            name, _, model = str(entry).partition(":")
+            found.append((name.strip(), model.strip()))
+        usable = []
+        for backend, model in found:
+            if backend == "openai_compat" and not (model and llm.base_url.startswith("http")):
+                continue
+            if backend in self.API_BACKENDS + self.CLI_BACKENDS and (backend, model) not in usable:
+                usable.append((backend, model))
+        return usable
+
     @property
     def available(self) -> bool:
-        llm = self.cfg.llm
-        return llm.backend in {"deepseek", "anthropic"} or (
-            llm.backend == "openai_compat" and bool(llm.model and llm.base_url.startswith("http")))
+        return bool(self.candidates())
 
     def _load(self) -> dict[str, str]:
         if self._cache is None:
@@ -79,10 +97,23 @@ class Vision:
             prompt += f"\n（参考：{context[:200]}）"
         try:
             block = await asyncio.to_thread(image_block, path)
-            text = await asyncio.wait_for(self._call(prompt, block), self.timeout)
-        except (OSError, httpx.HTTPError, KeyError, IndexError, ValueError) as error:
-            log.warning("图片描述失败 %s (%s)", path.name, type(error).__name__)
+        except (OSError, ValueError) as error:
+            log.warning("图片读不了 %s (%s)", path.name, type(error).__name__)
             return ""
+        text = ""
+        for backend, model in self.candidates():
+            try:
+                if backend in self.CLI_BACKENDS:
+                    text = await self._codex(prompt, path, backend, model)
+                else:
+                    text = await asyncio.wait_for(self._call(prompt, block, backend, model), self.timeout)
+            except (OSError, httpx.HTTPError, KeyError, IndexError, ValueError, LLMError,
+                    asyncio.TimeoutError) as error:
+                log.warning("图片描述失败 %s via %s (%s: %s)", path.name, backend, type(error).__name__,
+                            str(error)[:200])
+                continue
+            if text.strip():
+                break
         text = " ".join(text.split()).strip()
         if text:
             self.put(key, text)
@@ -101,10 +132,22 @@ class Vision:
         except OSError as error:
             log.warning("图片描述缓存写入失败: %s", error)
 
-    async def _call(self, prompt: str, block: dict) -> str:
+    async def _codex(self, prompt: str, path: Path, backend: str, model: str) -> str:
+        from .llm.cli_backends import CodexCLI
+
         llm = self.cfg.llm
-        model = llm.selected_model
-        if llm.backend == "anthropic":
+        if not model and backend == llm.backend:
+            model = llm.selected_model
+        codex = CodexCLI(self.cfg.data_dir / "llm-workdir", model, "low", max(self.timeout, 60.0),
+                         oauth=backend == "codex_oauth")
+        system = "你是看图的眼睛，只描述图片，不聊天、不加开场白。"
+        return await codex.complete_with_images(system, prompt, [("图片", path)])
+
+    async def _call(self, prompt: str, block: dict, backend: str, model: str) -> str:
+        llm = self.cfg.llm
+        if not model and backend == llm.backend:
+            model = llm.selected_model
+        if backend == "anthropic":
             import anthropic
             key = self.cfg.secret(llm.api_key_env)
             client = anthropic.AsyncAnthropic(api_key=key) if key else anthropic.AsyncAnthropic()
@@ -119,7 +162,8 @@ class Vision:
         # A described picture needs no deliberation; thinking would eat the token budget.
         body = {"model": model, "max_tokens": 400, "reasoning_effort": "none",
                 "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, block]}]}
-        if llm.backend == "deepseek":
+        if backend == "deepseek":
+            model = model or llm.deepseek_model or "deepseek-flash"
             url, key = "https://api.deepseek.com", self.cfg.secret("DEEPSEEK_API_KEY")
         else:
             url, key = llm.base_url, self.cfg.secret(llm.api_key_env)

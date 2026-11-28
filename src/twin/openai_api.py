@@ -77,8 +77,9 @@ def format_stage(stage: dict) -> str:
     lines = [f"### {title}"]
     if name == "turn_start":
         for message in p.get("batch", []):
+            from .events import render
             lines.append(f"- **{message.get('sender_name') or message.get('sender_id')}**: "
-                         f"{message.get('text', '')}")
+                         f"{render(message.get('kind', 'text'), message.get('text', ''))}")
     elif name == "scene":
         data = p.get("data") or {}
         lines.append(f"- 本人样本 **{p.get('owner_samples', 0)}** 条；"

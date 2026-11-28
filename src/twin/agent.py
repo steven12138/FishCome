@@ -304,7 +304,7 @@ class Agent:
 
         def describe(m: Message) -> dict:
             item = {"id": m.msg_id, "who": "agent" if m.by_agent else ("owner" if m.outgoing else m.sender_name),
-                    "text": m.text[:1200], "kind": m.kind, "ts": m.ts,
+                    "text": m.text[:1200] if m.kind == "text" else m.render(1200), "kind": m.kind, "ts": m.ts,
                     "date": time.strftime("%Y-%m-%d", time.localtime(m.ts)),
                     "waited": _waited(self.now() - m.ts)}
             if m.quote:
