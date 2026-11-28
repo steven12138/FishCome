@@ -1,90 +1,76 @@
-# 方案：以 MaiBot 为大脑重做上下文和对话流程（2026-11-28）
+# 方案 v2：把 MaiBot 的 Focus 主循环移植进 Twin（2026-11-28）
 
-需求见 [REQUIREMENTS-2026-11-28.md](REQUIREMENTS-2026-11-28.md)。用户的要求是把成熟框架的代码 clone 下来，在上面改，再接到 Twin 上。
+需求见 [REQUIREMENTS-2026-11-28.md](REQUIREMENTS-2026-11-28.md)。
 
-## 1. 选型：MaiBot（麦麦）1.4.8
+## 为什么改方案
 
-- 源码：`~/Documents/ddd/MaiBot`，`twin` 分支。我们的改动都在这个分支上，上游更新可以 merge 进来。
-- 选它的原因：在调研过的聊天 agent 里，它的群聊拟人做得最细（见调研文档 2.1），而且这些部分本身就是我们要的上下文和流程：
-  - 防抖合批（`src/chat/debounce`）
-  - Maisaka Planner 工具循环：`reply` / `wait` / `schedule` / 查记忆 / 子代理（`src/maisaka`）
-  - 新消息打断 Planner
-  - 群聊和私聊分成两个场景（`src/maisaka/scenes`）
-  - 上下文压缩（`maisaka/context/compaction.py`）
-  - 引用处理、图片延迟读取、聊天记录刷新（`maisaka/visual`）
-  - 人物画像、表达学习、黑话学习、长期记忆（A_memorix）
-  - 监控事件流（`maisaka/monitor`）
-- 也是 Python，平台通过插件接入。仓库里自带一个微信适配器插件（`plugins/built_in/weixin_clawbot_adapter`，约 600 行），可以照着它写我们的适配器。
-- **许可证是 GPL-3.0。** 自己用没有问题；如果以后把 Twin 和它一起分发，整体也得用 GPL。
+v1 让 MaiBot 作为独立进程当大脑，Twin 通过 adapter 插件接上去（代码保留在 `git log` 里：`9d34504`…`0e28274`）。离线回放是能跑的，但用户指出两个问题：
 
-## 2. 接法
+1. 插件配置混在里面，很别扭。
+2. 每个聊天各跑一个 Planner，这和 Twin "一个人、一条主循环"的思路不一样。
 
-```
-微信沙盒 ──wxkit── Twin bridge (8768) ───────────── MaiBot Host (8001) ── Worker
-                   │ 通道 / 收件 / 图片描述 / 库   │ twin_adapter 插件（收发）
-                   │ 接管、审批、发送前复查        │ twin_tools 插件（工具）
-                   │ /api/brain/*  事件推送和发送   │ Maisaka：合批 → Planner → Replyer
-                   │ /api/tools/*  Python/浏览器/画图│ 记忆、画像、表达学习、压缩
-                   │ /llm/v1  codex 模型代理        │ 监控事件 ──→ Twin 控制台的事件流
-                   └ 接管台 / Open WebUI（UI 保留）
-```
+用户最后选择：**把 MaiBot 的代码移植进 Twin 的循环，不再单独跑 MaiBot 进程，UI 继续用 Twin 自己的**（3001 接管台 + Open WebUI）。
 
-Twin 继续负责：
-- 微信通道和看图
-- 消息库、接管和审批
-- 工具：Python 沙盒、浏览器、画图、查聊天记录
-- UI
+## 依据：MaiBot 的 Focus 模式本来就是"一个人"
 
-MaiBot 接手的是原来 `agent.py` / `session.py` / `group.py` / `memory/context.py` 做的事：
-- 要不要回、什么时候回
-- 上下文组织和压缩
-- 回复生成
-- 记忆
+Focus 模式下，一个共享组里只有一个持续思考的主体（`src/maisaka/focus/group_runtime.py`，prompt 在 `prompts/zh-CN/main/planner/focus/planner_focus.prompt`）：
 
-具体分工：
+- 所有聊天的新消息进入同一份上下文。
+- 每次工具调用都要写明 `session_id`，也就是要处理哪个聊天。
+- 发言统一走 `reply`：Planner 只给出局面分析和事实，由 Replyer 看着目标聊天的历史来写。
+- 新消息并入下一次请求，不打断正在进行的生成。
+- `wait` 不带秒数表示结束本轮；带秒数表示过一会儿再看。
+- 旧内容压缩成五栏摘要（topics / background / progress / pending / agreements），每条都标明来自哪个聊天。
 
-1. **`twin_adapter`（MaiBot 插件，adapter 类型，`plugins/twin_adapter`）**
-   - 收：订阅 Twin bridge 的新消息事件流（SSE），转成 MaiBot 的入站格式。要带上群名、发送者、@、引用（引用的图片换成描述）、图片和表情（文件和描述）以及语音转写。
-   - 发：MaiBot 要发的内容调 Twin 的 `/api/brain/send`，由 Twin 决定发出去还是只出草稿：
-     - 审批模式和接管状态照旧。
-     - 发送前复查：同一会话来了新消息，就把结果退回给 MaiBot，让它重新判断。
-   - 画图：发图走 Twin 的 `send_image`。
-2. **`twin_tools`（MaiBot 插件）**：把 Twin 现有的工具注册成 Maisaka 的工具，执行时调 Twin bridge：
-   - `python`：沙盒，新增 `pip install` 和 `reset`
-   - `browse` / `web_read`：浏览器容器
-   - `draw_meme`：限额照旧
-   - `chat_history`：按会话、时间、关键词翻聊天记录，包括被引用的那条
-3. **模型**
-   - MaiBot 按任务配置模型：planner、replyer、utils、vlm、embedding。
-   - DeepSeek：MaiBot 默认用它，原生支持工具调用，速度快。planner、utils 用它。
-   - GPT（ChatGPT 登录的 codex）：Twin bridge 增加 `/llm/v1/chat/completions` 代理，内部调 `codex exec`，图片用 `--image` 传，工具调用用 `--output-schema` 让它输出 JSON 再转换，失败就报错，由 MaiBot 换下一个模型。replyer 和看图默认用 GPT，口吻和现在保持一致。
-   - 每个任务用哪个模型，可以在 MaiBot 的模型配置里随时改。
-4. **人设和口吻**：Twin 的 persona（本人风格统计、口头禅、"关于我"）写进 MaiBot 的人格配置。本人历史例句由 `twin_tools` 作为提示词扩展注入。猫娘模式用 MaiBot 的提示词或插件钩子实现，每条回复路径都要生效。
-5. **观测（主事件循环）**
-   - MaiBot 的监控事件包括：收件、防抖、Planner 每一步、工具调用、回复、等待、打断。
-   - Twin bridge 拉取这些事件存档，在接管台加一个"主循环"实时面板，Open WebUI 的思考面板也能逐步展开（截图 9 的样子）。
-   - Twin 自己的事件（收件、看图、接管、审批、发送、复查）放进同一条时间线。
-6. **切换开关**：Twin 配置 `[brain] engine = "maibot" | "twin"`。
-   - 选 `twin` 就完全走旧链路，可以随时回退。
-   - 选 `maibot` 时，Twin 不再自己判断和回复，只转发并执行发送。
-   - 也可以只让指定的会话走 MaiBot（`[brain] chats = [...]`），先在 桐 和测试群里试。
+Twin 的 Mind（注意力和作息）、思路流、life、initiative 本来就是"一个人"的设计，移植过来不冲突。
 
-## 3. 分阶段
+## 新主循环（`src/twin/focus/`）
 
-| 阶段 | 内容 | 验收 |
+| 模块 | 来源 | 做什么 |
 |---|---|---|
-| 0 | 修好 Twin 现有的看图（已完成，`8ee8218`），停用 systemd | 桐 发图、表情、引用图片，回复内容和图对得上 |
-| 1 | MaiBot 本地跑起来，用独立工作区和端口，接 DeepSeek，先不接微信 | Host 和 Worker 能启动，WebUI 能登录，用内置聊天能对话 |
-| 2 | Twin 增加 `/api/brain/*`（事件流、发送、复查）；写 `twin_adapter` | 用库副本加假通道回放截图 2/3/7 的群聊片段，MaiBot 能收到消息，回复回到 Twin，没有真的发出去 |
-| 3 | 写 `twin_tools`（Python 装包和重置、浏览器、画图、翻聊天记录）；补 codex 代理 | 回放截图 7：写会报错的代码 → 真的跑 → 把报错贴出来；"你看看聊天记录" → 调翻记录工具 |
-| 4 | 人设、例句、猫娘接入；监控事件进接管台 | 接管台能实时看到主循环；猫娘模式的测试通过 |
-| 5 | 小号上线，`[brain] chats` 先只放 桐 和测试群，然后全量 | 用户在真实群里试用；问题一个个修 |
+| `debounce.py` | `chat/debounce/controller.py` 原样移植 | 按聊天分批：安静时开批、活跃时开批、同一个人续发、换人说话、裸图、@ 后的时长上限 |
+| `context.py` | `maisaka/context/*`、`focus/context.py` | 共享上下文的条目；每行格式为 `HH:MM:SS[msg_id:…][说话人@聊天]内容`，带引用；落库到 SQLite，重启后恢复 |
+| `compaction.py` | `context_compaction_focus.prompt` | 超过预算时压缩成五栏摘要，原文仍在消息库里，可以用工具翻 |
+| `planner.py` | `planner_focus.prompt` + `planner_default_*` | 人格、行为风格、聊天名单和注意事项、思路流、此刻在干嘛、兴趣、待办；工具循环最多 8 步；`reply` / `wait` 加上 Twin 的工具 |
+| `replyer.py` | `reply_group/private.prompt` + `maisaka_expression_selector` | 用目标聊天的对话、Planner 的分析、篇幅风格、本人原话示例写回复；分条后过发送前复查；猫娘模式走专用口吻 |
+| `loop.py` | `focus/group_runtime.run/_run_turn` | 唯一的事件循环：收件 → 防抖 → 合入上下文 → 跑 Planner → 执行工具 → 等待或结束；life、initiative、主人的"参与讨论"作为内部事件进入同一个循环 |
+| `emoji.py` | `src/emoji_system`（简化） | 收到的表情包按描述入库；`reply.attach_emoji` 按情绪或内容挑一张，用 `send_image` 发出去（先按图片发） |
 
-每个阶段结束都 commit，Twin 和 MaiBot 两个仓库各自提交。上线只用 `scripts/agent.sh`，MaiBot 作为其中一个组件。
+Twin 的工具在 Planner 里直接可见，不需要先 `tool_search`：
 
-## 4. 风险和未知
+- `chat_history` / `read_chat` / `search_messages` / `list_chats`：翻聊天记录
+- `web_lookup`：浏览器
+- `python` / `pip_install` / `python_reset`：Python 沙盒
+- `draw_meme`：画图
+- `note_todo` / `done_todo`：待办
+- `tell_owner`：叫主人本人
+- `recall`：回想
 
-- MaiBot 依赖很多（faiss、pandas、playwright 1.58、A_memorix），装在它自己的 venv 里，不碰 Twin 的 venv 和系统。
-- codex 代理每次调用要 3 秒以上，Planner 如果多轮都用 GPT 会很慢，所以 planner 默认用 DeepSeek。
-- MaiBot 有自己的消息库和记忆。Twin 的历史消息怎么导进去（让它从第一天就认识群友），要等阶段 2 再看它的导入接口（`docs/chat-migration.md`）。
-- 图片描述以 Twin 生成的为准，作为文本发给 MaiBot，免得同一张图调两次模型。MaiBot 自己的 vlm 留作原图直读。
+## 可观测性
+
+主循环的每一步都写进同一条时间线（`Brain.record`，`/api/brain/timeline`），由 Twin 自己的 UI 展示：
+
+- 收件、防抖
+- Planner 请求和原始输出
+- 工具调用和结果
+- Replyer 输出
+- 发送前复查、接管、审批
+- 等待和打断
+
+接管台新增"主循环"面板（实时滚动）。Open WebUI 的思考面板逐步展开（截图 9 的样子）。
+
+## 模型
+
+- 全部用 `deepseek-flash`（原生 function calling，前缀缓存命中率高）。
+- codex 只作为可选：看图描述、画图。
+- 在 MaiBot 分支上已经写好的 `codex_client.py` 保留作参考。
+
+## 切换和回退
+
+- `[agent] loop = "focus"` 开启新循环。
+- 不设置时走原来的 `core_loop` / decide-express。
+- 先在离线回放里过截图 2、3、5、7 这几个场景，再在小号上开。
+
+## 许可证
+
+移植的代码来自 MaiBot（GPL-3.0）。Twin 自己用没有问题；对外分发时整体要按 GPL。

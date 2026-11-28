@@ -34,7 +34,7 @@ case "${TWIN_PROFILE:-main}" in
         BRIDGE_PORT=8768; WEBUI_PORT=3001
         BRIDGE_PAT='^[^ ]*python[^ ]* -m twin api --root [^ ]*/profiles/sandbox-agent '
         WEBUI_PAT='^[^ ]*python[^ ]* [^ ]*/open-webui serve --host 127\.0\.0\.1 --port 3001$'
-        PARTS="bridge webui browser brain" ;;
+        PARTS="bridge webui browser" ;;   # MaiBot (brain) is reference code now, not a running part
     main)
         PROFILE=main
         DATA="$ROOT/data"
