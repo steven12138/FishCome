@@ -244,7 +244,8 @@ def test_emoji_pick_by_feeling(tmp_path):
     store = Store(tmp_path / "e.sqlite")
     for i, desc in enumerate(["薄荷绿头发的卡通人物闭眼捂脸，显得委屈害羞", "小猫开心地转圈"]):
         path = media / f"{i}.jpg"
-        path.write_bytes(b"x")
+        from PIL import Image
+        Image.new("RGB", (40, 40), "white").save(path)
         store.add(Message("wechat", "g", str(i), "x", "x", desc, kind="sticker", media=str(path)))
     found = emoji.pick(store, media, "委屈捂脸")
     assert found and found[0].endswith("0.jpg")

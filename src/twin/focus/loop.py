@@ -242,6 +242,9 @@ class FocusLoop:
                                 "messages": len(batch),
                                 "switched": switched, "waiting": [self.tools._title(k) for k in due[1:]]})
             self.memory.feel([m.text for m in batch if m.text])
+            for m in batch:
+                if m.text and m.sender_id:
+                    self.memory.warmth_update(m.sender_id if m.is_group else m.chat_id, m.text)
             try:
                 await self.turn(key)
             except asyncio.CancelledError:
@@ -267,6 +270,8 @@ class FocusLoop:
         if key == MAIN:
             return ""
         parts = [f"和这个聊天：{self.memory.familiarity(key)}"]
+        if not key[1].endswith("@chatroom") and (attitude := self.memory.warmth_words(key[1])):
+            parts.append(f"ta 最近对你：{attitude}")
         memory = self.hub.agent.relationship(key)
         if memory:
             parts.append(f"对这个聊天的印象：{memory[:500]}")
@@ -280,8 +285,9 @@ class FocusLoop:
                 seen.add(m.sender_id)
                 private = (m.channel, m.sender_id)
                 note = (self.store.impression(private) or {}).get("text", "")
+                attitude = self.memory.warmth_words(m.sender_id)
                 if profile := self.memory.profile(m.sender_id):
-                    parts.append(f"小档案 {profile}")
+                    parts.append(f"小档案 {profile}" + (f"（最近对你{attitude}）" if attitude else ""))
                 elif note:
                     parts.append(f"{m.sender_name}：{note[:200]}")
                 elif self.store.recent(private, 1):
@@ -474,6 +480,10 @@ class FocusLoop:
                                                              "target": target, "lines": lines, "content": content})
         if not lines and not content:
             return {"error": "嘴没写出东西（可能觉得不该说），这次就不发了"}, False
+        if room := self.flood_room(key):
+            if room <= 0:
+                return {"error": "这几分钟在这个聊天里已经说得够多了，等对方回了再说（真被直接问到可以只回一句）"}, False
+            lines = lines[:room]
         if newer := self.newer(key, seen):
             self.event("stale", {"chat": list(key), "newer": [m.render(80) for m in newer], "draft": lines})
             self.store.trace(self.turn_id, key, "delivery_skipped", {"reason": "newer_message", "draft": lines,
@@ -505,6 +515,27 @@ class FocusLoop:
         if args.get("wait_seconds") is not None:
             self.wait(args.get("wait_seconds"))
         return {"result": f"已发出{note}，本轮结束", "lines": said}, True
+
+    def flood_room(self, key) -> int | None:
+        """How many more messages this chat can take from me in the next while (None = no limit hit).
+        A person doesn't machine-gun a chat: group 8 per 5 min; private 6 + what they said."""
+        since = time.time() - 300
+        mine = self.store.db.execute(
+            "SELECT count(*) FROM messages WHERE channel=? AND chat=? AND ts>? "
+            "AND json_extract(payload,'$.by_agent') AND json_extract(payload,'$.outgoing')", (*key, since)).fetchone()[0]
+        if key[1].endswith("@chatroom"):
+            allowance = 8
+        else:
+            theirs = self.store.db.execute(
+                "SELECT count(*) FROM messages WHERE channel=? AND chat=? AND ts>? AND NOT json_extract(payload,'$.outgoing')",
+                (*key, since)).fetchone()[0]
+            allowance = min(16, 6 + theirs)
+        room = allowance - mine
+        if room > 4:
+            return None
+        asked = any(m.mentions_me or m.reply_to_me or (not m.is_group and ("?" in m.text or "？" in m.text))
+                    for m in self.store.recent(key, 3) if not m.outgoing)
+        return max(room, 1 if asked else room)
 
     @staticmethod
     def verbatim(content: str, lines: list[str]) -> str:

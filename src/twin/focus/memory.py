@@ -67,6 +67,7 @@ class Memory:
                 CREATE TABLE IF NOT EXISTS focus_people (
                     person TEXT PRIMARY KEY, name TEXT, profile TEXT, updated REAL, through REAL);
                 CREATE TABLE IF NOT EXISTS focus_mood (id INTEGER PRIMARY KEY, value REAL, ts REAL);
+                CREATE TABLE IF NOT EXISTS focus_warmth (person TEXT PRIMARY KEY, value REAL, ts REAL);
             """)
         self._migrate()
         self._tasks: set[asyncio.Task] = set()
@@ -220,6 +221,13 @@ class Memory:
                 break
             self._touch(row[0])
             out.append(self._line(row))
+        # Attention drift (MaiBot): now and then a loosely related old thing crosses the mind.
+        import random
+        if random.random() < 0.15:
+            loose = [r for v, r in scored[limit:limit + 30] if 0.25 <= v < 0.42 and r[2] in ("episode", "fact", "self")]
+            if loose:
+                row = random.choice(loose)
+                out.append("随便想到的：" + self._line(row))
         return out
 
     def search(self, query: str, person_ids: list[str] | None = None, limit: int = 6, scope_key: str = "") -> list[str]:
@@ -325,6 +333,33 @@ class Memory:
         if v < -0.15:
             return "有点烦"
         return "平常"
+
+    # -- how each person has been treating me ---------------------------------------------------------
+    def warmth(self, person: str) -> float:
+        row = self.store.db.execute("SELECT value, ts FROM focus_warmth WHERE person=?", (person,)).fetchone()
+        if not row:
+            return 0.0
+        return row[0] * 0.5 ** ((time.time() - row[1]) / (3 * 86400))   # fades over days
+
+    def warmth_update(self, person: str, text: str):
+        delta = (0.12 if WARM.search(text) else 0.0) - (0.25 if COLD.search(text) else 0.0)
+        if not delta:
+            return
+        value = max(-1.0, min(1.0, self.warmth(person) + delta))
+        with self.store.db:
+            self.store.db.execute("INSERT OR REPLACE INTO focus_warmth VALUES (?,?,?)", (person, value, time.time()))
+
+    def warmth_words(self, person: str) -> str:
+        v = self.warmth(person)
+        if v > 0.4:
+            return "挺热情的"
+        if v > 0.15:
+            return "还挺友好"
+        if v < -0.4:
+            return "有点不高兴/冷淡"
+        if v < -0.15:
+            return "有点冷淡"
+        return ""
 
     # -- reflection ---------------------------------------------------------------------------------
     def maybe_reflect(self, episodes: list, idle_seconds: float):
