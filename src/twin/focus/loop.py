@@ -441,8 +441,13 @@ class FocusLoop:
         style = self.hub.agent.baseline()
         rhythm = Rhythm(self.cfg.rhythm)
         out = list(lines) + ([content] if content else [])
+        # Reaction time: sampled from the owner's real reply latency, minus the time already spent thinking.
+        react = min(12.0, max(0.0, rhythm.latency(style) - (time.time() - self.turn_started)))
         for i, line in enumerate(out):
-            await asyncio.sleep(rhythm.gap(line, style) if i else min(3.0, rhythm.gap(line, style)))
+            await asyncio.sleep(rhythm.gap(line, style) if i else max(react, min(3.0, rhythm.gap(line, style))))
+            if not i and react > 1 and (newer := self.newer(key, self.mind.state.screen_until)) and key == self.mind.focus:
+                self.deferred.extend(m for m in newer if m not in self.deferred)
+                return {"error": "正要发的时候对方又说话了，这条没发；看完新消息再决定", "draft": out}
             if reason := self.blocked(key):
                 return {"error": f"发到一半停下：{reason}", "sent": i}
             await self.hub.deliver(target, line)
