@@ -6,7 +6,7 @@
 #   scripts/twin.sh restart   stop, then start
 #   scripts/twin.sh status    what's running, approval on/off, WeChat connected
 #   scripts/twin.sh logs      follow the logs (Ctrl-C to quit)
-#   add "bridge", "webui" or "browser" to act on one part only, e.g. scripts/twin.sh restart bridge
+#   add "bridge", "webui", "browser" or "brain" (MaiBot, agent profile) to act on one part only, e.g. scripts/twin.sh restart bridge
 #
 # Profiles:
 #   default              main profile: bridge 8766, console 3000, data in ./data
@@ -22,6 +22,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PATH="$HOME/.local/bin:$PATH"; export PATH
 cd "$ROOT"
 BUILD="${TWIN_WEBUI_BUILD:-$HOME/Documents/ddd/open-webui/build}"
+MAIBOT="${TWIN_MAIBOT_SRC:-$HOME/Documents/ddd/MaiBot}"
+MAIBOT_WS="${TWIN_MAIBOT_WS:-$HOME/Documents/ddd/maibot-twin}"
+BRAIN_PAT='python[^ ]* -m src\.cli\.tool run -d [^ ]*maibot'
 BROWSER_PAT='podman run --rm --init --name twin-browser |docker run --rm --init --name twin-browser '
 
 case "${TWIN_PROFILE:-main}" in
@@ -31,7 +34,7 @@ case "${TWIN_PROFILE:-main}" in
         BRIDGE_PORT=8768; WEBUI_PORT=3001
         BRIDGE_PAT='^[^ ]*python[^ ]* -m twin api --root [^ ]*/profiles/sandbox-agent '
         WEBUI_PAT='^[^ ]*python[^ ]* [^ ]*/open-webui serve --host 127\.0\.0\.1 --port 3001$'
-        PARTS="bridge webui browser" ;;
+        PARTS="bridge webui browser brain" ;;
     main)
         PROFILE=main
         DATA="$ROOT/data"
@@ -89,6 +92,17 @@ start_browser() {
     echo "浏览器容器：启动中（pid $!，日志 ${LOGS#"$ROOT"/}/browser.log）"
 }
 
+start_brain() {
+    if [ -n "$(pids brain "$BRAIN_PAT")" ]; then echo "MaiBot：已在运行"; return; fi
+    if [ ! -x "$MAIBOT/.venv/bin/python" ] || [ ! -d "$MAIBOT_WS" ]; then
+        echo "MaiBot：没装（$MAIBOT / $MAIBOT_WS），跳过" >&2; return
+    fi
+    ( cd "$MAIBOT" && exec nohup "$MAIBOT/.venv/bin/python" -m src.cli.tool run -d "$MAIBOT_WS" ) \
+        >> "$LOGS/brain.log" 2>&1 &
+    echo $! > "$RUN/brain.pid"
+    echo "MaiBot：启动中（pid $!，WebUI http://127.0.0.1:8001，日志 ${LOGS#"$ROOT"/}/brain.log）"
+}
+
 stop_one() {   # name pattern label
     list="$(pids "$1" "$2")"
     if [ -z "$list" ]; then echo "$3：没在运行"; rm -f "$RUN/$1.pid"; return; fi
@@ -129,6 +143,10 @@ status() {
         r="$(pids browser "$BROWSER_PAT" | tr '\n' ' ')"
         if [ -n "$r" ]; then echo "浏览器容器：运行中 pid $r"; else echo "浏览器容器：没在运行"; fi ;;
     esac
+    case " $PARTS " in *" brain "*)
+        m="$(pids brain "$BRAIN_PAT" | tr '\n' ' ')"
+        if [ -n "$m" ]; then echo "MaiBot：运行中 pid $m（WebUI http://127.0.0.1:8001）"; else echo "MaiBot：没在运行"; fi ;;
+    esac
     [ -n "$b" ] && api /api/status | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)
@@ -141,10 +159,11 @@ print("  微信：" + ("已连接" if ch.get("ready") else "没连上（" + str(
     return 0
 }
 
-WHAT="${2:-all}"            # all | bridge | webui | browser
-case "$WHAT" in all|bridge|webui|browser) ;; *) echo "第二个参数只能是 all、bridge、webui 或 browser" >&2; exit 2 ;; esac
+WHAT="${2:-all}"            # all | bridge | webui | browser | brain
+case "$WHAT" in all|bridge|webui|browser|brain) ;; *) echo "第二个参数只能是 all、bridge、webui、browser 或 brain" >&2; exit 2 ;; esac
 case "${1:-status}" in
     start)   has browser && start_browser
+             has brain && start_brain
              has bridge && start_bridge
              has webui && { sleep 1; start_webui; }
              sleep 4; echo; status ;;
@@ -154,11 +173,12 @@ case "${1:-status}" in
              fi
              has webui && stop_one webui "$WEBUI_PAT" "控制台"
              has browser && stop_one browser "$BROWSER_PAT" "浏览器容器"
+             has brain && stop_one brain "$BRAIN_PAT" "MaiBot"
              true ;;
     restart) "$0" stop "$WHAT"; "$0" start "$WHAT" ;;
     status)  status ;;
     logs)    set -- "$LOGS/bridge.log" "$LOGS/webui.log"
-             case " $PARTS " in *" browser "*) set -- "$@" "$LOGS/browser.log" ;; esac
+             case " $PARTS " in *" browser "*) set -- "$@" "$LOGS/browser.log" "$LOGS/brain.log" ;; esac
              exec tail -n 30 -F "$@" ;;
     *)       echo "用法：[TWIN_PROFILE=agent] $0 start|stop|restart|status|logs [all|bridge|webui|browser]" >&2; exit 2 ;;
 esac

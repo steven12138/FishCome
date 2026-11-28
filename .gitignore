@@ -10,3 +10,4 @@ config.toml.bak-*
 .webui_secret_key
 profiles/
 .codex-attachments/
+integrations/maibot/*/config.toml
