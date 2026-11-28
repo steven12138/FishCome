@@ -70,6 +70,10 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "") -> tup
     examples = owner_examples(agent, key)
     examples_block = ("你平时真实说过的话（只学语气、长度和用词，不要照抄内容）：\n" + "\n".join(f"- {x}" for x in examples)
                       if examples else "")
+    corrections = agent.store.corrections(key, 4)
+    if corrections:
+        examples_block += "\n主人之前改过你的话（照改后的感觉来）：\n" + "\n".join(
+            f"- 你写「{c['draft']}」→ 主人改成「{c['owner_sent']}」" for c in corrections if c.get("draft") and c.get("owner_sent"))
     if group and (lingo := group_lingo(agent.store, key)):
         examples_block += "\n这个群里大家常说的：" + "、".join(lingo) + "（合适时可以自然地用，不用硬凑）"
     target_block = ""
