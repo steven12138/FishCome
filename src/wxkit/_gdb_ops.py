@@ -1,0 +1,415 @@
+"""Run one verified draft or click test on the main thread of the pinned client build."""
+
+import struct
+
+import gdb
+
+
+def search_field(config):
+    inferior = gdb.selected_inferior()
+    base, master, field = (config[name] for name in ('base', 'master', 'field'))
+    text = config['query'].encode('utf-16-le')
+    units = len(text) // 2
+
+    def read(address, size):
+        return inferior.read_memory(address, size).tobytes()
+
+    def pointer(address):
+        return struct.unpack('<Q', read(address, 8))[0]
+
+    def call(offset, result, params, args):
+        values = ', '.join(f'({kind}){value:#x}' for kind, value in zip(params, args))
+        return gdb.parse_and_eval(f'(({result} (*)({", ".join(params)})){base + offset:#x})({values})')
+
+    def release(value):
+        refs = struct.unpack('<i', read(value, 4))[0]
+        if refs == 1:
+            call(0xA3BB4D0, 'void', ('void *', 'long', 'long'), (value, 2, 8))
+        elif refs > 1:
+            inferior.write_memory(value, struct.pack('<i', refs - 1))
+        elif refs != -1:
+            raise RuntimeError('Invalid search string reference count')
+
+    if (pointer(master) != base + 0xA6A7548 or pointer(master + 0x1B8) != field or
+            pointer(field) != base + 0xA7E1E30):
+        raise RuntimeError('The main search field changed before writing the query')
+    if not 1 <= units <= 128:
+        raise RuntimeError('Enter a search query of 1 to 128 UTF-16 code units')
+    scratch = int(call(0xA66E210, 'void *', ('long',), (16,)))
+    source = 0
+    try:
+        source = int(call(0xA3BB290, 'void *', ('long', 'long', 'long', 'int'), (2, 8, units + 1, 0)))
+        if not scratch or not source:
+            raise RuntimeError('Failed to allocate a native search string')
+        refs, size, capacity, _, offset = struct.unpack('<iIIIq', read(source, 24))
+        if refs != 1 or size or capacity < units + 1 or not 24 <= offset <= 32:
+            raise RuntimeError('Unexpected search string allocation')
+        inferior.write_memory(source + 4, struct.pack('<I', units))
+        inferior.write_memory(source + offset, text + b'\0\0')
+        inferior.write_memory(scratch, struct.pack('<Q', source))
+        call(0x5FCA100, 'void', ('void *', 'void *'), (field, scratch))
+        call(0x5FCA170, 'void', ('void *', 'void *'), (scratch + 8, field))
+        actual = pointer(scratch + 8)
+        try:
+            _, length, _, _, data_offset = struct.unpack('<iIIIq', read(actual, 24))
+            if length != units or read(actual + data_offset, length * 2) != text:
+                raise RuntimeError('The search field did not contain the requested query')
+        finally:
+            release(actual)
+        print('NATIVE_SEARCH_TEXT_VERIFIED', flush=True)
+        call(0x4899320, 'void', ('void *', 'void *', 'int'), (master, scratch, 1))
+        print('NATIVE_SEARCH_DISPATCHED', flush=True)
+    finally:
+        if source:
+            release(source)
+        if scratch:
+            call(0xA66E220, 'void', ('void *',), (scratch,))
+
+
+def select_session(config):
+    inferior = gdb.selected_inferior()
+    base = config['base']
+    recipient = config['recipient'].encode()
+
+    def read(address, length):
+        return inferior.read_memory(address, length).tobytes()
+
+    def pointer(address):
+        return struct.unpack('<Q', read(address, 8))[0]
+
+    def account(address):
+        content = read(address, 24)
+        if content[0] & 1:
+            _, count, data = struct.unpack('<QQQ', content)
+            return read(data, count) if 0 < count <= 128 else b''
+        count = content[0] >> 1
+        return content[1:1 + count] if count <= 22 else b''
+
+    matches = []
+    for table in config['tables']:
+        try:
+            if pointer(table) != base + 0xA6A7D20 or pointer(pointer(table + 8) + 8) != table:
+                continue
+            model = pointer(table + 0x1A8)
+            if not model:
+                continue
+            vector = int(gdb.parse_and_eval(
+                f'((void * (*)(void *, void *)){base + 0x48DF470:#x})'
+                f'((void *){model:#x}, (void *){table + 0x178:#x})'
+            ))
+            start, end = struct.unpack('<QQ', read(vector, 16))
+            if end < start or (end - start) % 16 or (end - start) > 16 * 20000:
+                raise RuntimeError('Unexpected layout for the native session list')
+            count = (end - start) // 16
+            print(f'NATIVE_SESSION_LIST_ROWS {count}', flush=True)
+            matches.extend((table, i) for i in range(count)
+                           if (entry := pointer(start + i * 16)) and account(entry + 0x148) == recipient)
+        except gdb.MemoryError:
+            continue
+    if len(matches) != 1:
+        raise RuntimeError(f'Recipient matched {len(matches)} rows in the native session lists')
+    table, index = matches[0]
+    print(f'NATIVE_SESSION_ROW_MATCH {index}', flush=True)
+    gdb.parse_and_eval(
+        f'((void (*)(void *, int)){base + 0x48AE300:#x})((void *){table:#x}, {index})'
+    )
+    print('NATIVE_SESSION_SELECTION_RETURNED', flush=True)
+
+
+def run_test(config):
+    inferior = gdb.selected_inferior()
+    base = config['base']
+    view, editor, button = (config[name] for name in ('view', 'editor', 'button'))
+    marker = config['message']
+    shared_null = base + 0xACAD7A0
+    scratch = 0
+    input_data = 0
+
+    def read(address, length):
+        return inferior.read_memory(address, length).tobytes()
+
+    def pointer(address):
+        return struct.unpack('<Q', read(address, 8))[0]
+
+    def write_pointer(address, value):
+        inferior.write_memory(address, struct.pack('<Q', value))
+
+    def call(offset, result, types, args):
+        params = ', '.join(f'({kind}){value:#x}' for kind, value in zip(types, args))
+        signature = ', '.join(types) or 'void'
+        return gdb.parse_and_eval(f'(({result} (*)({signature})){base + offset:#x})({params})')
+
+    def release_qstring(data):
+        if not data:
+            return
+        count = struct.unpack('<i', read(data, 4))[0]
+        if count == -1:
+            return
+        if count == 1:
+            call(0xA3BB4D0, 'void', ('void *', 'long', 'long'), (data, 2, 8))
+            return
+        if count > 1:
+            # GDB has stopped every thread while the debugger inspects this reference.
+            inferior.write_memory(data, struct.pack('<i', count - 1))
+            return
+        raise RuntimeError('Invalid Qt string reference count')
+
+    def recipient():
+        data = read(view + 0x250, 24)
+        if data[0] & 1:
+            _, size, address = struct.unpack('<QQQ', data)
+            if not 0 < size <= 128:
+                raise RuntimeError('Unexpected recipient length')
+            return read(address, size).decode()
+        size = data[0] >> 1
+        if not 0 < size <= 22:
+            raise RuntimeError('Unexpected short recipient length')
+        return data[1:1 + size].decode()
+
+    def belongs_to_view(widget):
+        for _ in range(10):
+            private = pointer(widget + 8)
+            if pointer(private + 8) != widget:
+                return False
+            widget = pointer(private + 16)
+            if widget == view:
+                return True
+            if not widget:
+                return False
+        return False
+
+    def validate_route():
+        for address, offset in ((view, 0xA6A2CE8), (editor, 0xA6A2810), (button, 0xA8750F0)):
+            if pointer(address) != base + offset:
+                raise RuntimeError('A validated Qt object changed before operation')
+        if not belongs_to_view(editor) or not belongs_to_view(button):
+            raise RuntimeError('Editor and button do not belong to the same chat view')
+        if recipient() != config['recipient']:
+            raise RuntimeError('Recipient changed before operation')
+        if qstring_data(pointer(button + 0x120)) not in ('Send', '发送'):
+            raise RuntimeError('The matched button is no longer the Send button')
+
+    def qstring_data(data):
+        ref, size, _, _, offset = struct.unpack('<iIIIq', read(data, 24))
+        if ref < -1 or size > 8192 or not 0 < offset < 2**31:
+            raise RuntimeError('Unexpected Qt string layout')
+        return read(data + offset, size * 2).decode('utf-16-le') if size else ''
+
+    def editor_text():
+        write_pointer(scratch, shared_null)
+        write_pointer(scratch + 8, scratch)
+        call(0x9FB9F80, 'void', ('void *', 'int', 'int', 'void **'), (editor, 1, 9, scratch + 8))
+        value = pointer(scratch)
+        try:
+            return qstring_data(value)
+        finally:
+            release_qstring(value)
+
+    def set_editor_text(data):
+        write_pointer(scratch, data)
+        write_pointer(scratch + 8, 0)
+        write_pointer(scratch + 16, scratch)
+        call(0x9FB9F80, 'void', ('void *', 'int', 'int', 'void **'), (editor, 0, 16, scratch + 8))
+
+    def make_array(text, unit):
+        encoded = text.encode('utf-16-le') if unit == 2 else text.encode()
+        count = len(encoded) // unit
+        data = int(call(0xA3BB290, 'void *', ('long', 'long', 'long', 'int'), (unit, 8, count + 1, 0)))
+        if not data:
+            raise RuntimeError('Qt array allocation failed')
+        ref, size, capacity, _, offset = struct.unpack('<iIIIq', read(data, 24))
+        if ref != 1 or size or capacity < count + 1 or not 24 <= offset <= 32:
+            call(0xA3BB4D0, 'void', ('void *', 'long', 'long'), (data, unit, 8))
+            raise RuntimeError('Qt allocation did not return the verified layout')
+        inferior.write_memory(data + 4, struct.pack('<I', count))
+        inferior.write_memory(data + offset, encoded + b'\0' * unit)
+        return data
+
+    def release_array(data, unit):
+        count = struct.unpack('<i', read(data, 4))[0]
+        if count == 1:
+            call(0xA3BB4D0, 'void', ('void *', 'long', 'long'), (data, unit, 8))
+        elif count > 1:
+            inferior.write_memory(data, struct.pack('<i', count - 1))
+
+    def stage_uri(uri):
+        mime = int(call(0xA66E210, 'void *', ('long',), (16,)))     # operator new(sizeof(QMimeData))
+        call(0xA4F5630, 'void', ('void *',), (mime,))               # QMimeData::QMimeData()
+        if pointer(mime) != base + 0xAAE8650:
+            raise RuntimeError('QMimeData construction did not produce the verified vtable')
+        vtable = pointer(mime)
+        fmt = make_array('text/uri-list', 2)
+        data = make_array(uri + '\r\n', 1)
+        try:
+            write_pointer(scratch, fmt)
+            write_pointer(scratch + 8, data)
+            call(0xA4F63E0, 'void', ('void *', 'void *', 'void *'), (mime, scratch, scratch + 8))  # setData
+            has = int(gdb.parse_and_eval(
+                f'((char (*)(void *, void *)){pointer(vtable + 12 * 8):#x})((void *){mime:#x}, (void *){scratch:#x})'))
+            if not has & 0xFF:
+                raise RuntimeError('QMimeData did not keep the uri list')
+            if pointer(pointer(editor) + 61 * 8) != base + 0x4971CF0:
+                raise RuntimeError('The input field is not the verified insertFromMimeData override')
+            print('NATIVE_MIME_STAGED', flush=True)
+            gdb.parse_and_eval(f'((void (*)(void *, void *)){base + 0x4971CF0:#x})((void *){editor:#x}, (void *){mime:#x})')
+        finally:
+            release_array(fmt, 2)
+            release_array(data, 1)
+            write_pointer(scratch, 0)
+            # deleteLater (QObject method 3) through the virtual qt_metacall: freed by the event loop
+            gdb.parse_and_eval(f'((int (*)(void *, int, int, void **)){pointer(vtable + 2 * 8):#x})'
+                               f'((void *){mime:#x}, 0, 3, (void **){scratch:#x})')
+
+    def button_enabled():
+        return not bool(struct.unpack('<I', read(button + 0x128, 4))[0] & 4)
+
+    validate_route()
+    scratch = int(call(0xA66E210, 'void *', ('long',), (32,)))
+    if not scratch:
+        raise RuntimeError('Failed to allocate debugger argument storage')
+    try:
+        mode = config['mode']
+        if mode in ('inspect', 'clear', 'click'):
+            matched = editor_text() == marker
+            enabled = button_enabled()
+            print(f'NATIVE_STAGE_STATE text_matches={matched} send_enabled={enabled}', flush=True)
+            if mode == 'inspect':
+                return
+            if not matched:
+                raise RuntimeError('The selected chat does not contain the exact test draft')
+            if mode == 'clear':
+                set_editor_text(shared_null)
+                if editor_text():
+                    raise RuntimeError('The test draft could not be cleared')
+                print('NATIVE_DRAFT_CLEARED', flush=True)
+                return
+            if not enabled:
+                raise RuntimeError('WeChat has not enabled the validated Send button')
+            print('NATIVE_CLICK_STARTED', flush=True)
+            call(0x5E81670, 'void', ('void *',), (button,))
+            print('NATIVE_CLICK_RETURNED', flush=True)
+            return
+        if editor_text() or button_enabled():
+            raise RuntimeError('A draft or other sendable content is already present')
+        print('NATIVE_PREFLIGHT_OK', flush=True)
+        if config['mode'] == 'preflight':
+            return
+        if config.get('uri'):
+            # A picture goes in the way a paste or drop does: a QMimeData holding a
+            # uri list, handed to the field's own insertFromMimeData. WeChat turns
+            # it into its image object on the next event-loop pass, so the caller
+            # confirms the staged draft (one object character) with "inspect".
+            stage_uri(config['uri'])
+            validate_route()
+            print('NATIVE_DRAFT_VERIFIED', flush=True)
+            return
+        encoded = marker.encode('utf-16-le')
+        count = len(encoded) // 2
+        input_data = int(call(0xA3BB290, 'void *', ('long', 'long', 'long', 'int'), (2, 8, count + 1, 0)))
+        if not input_data:
+            raise RuntimeError('Qt string allocation failed')
+        ref, size, capacity, _, offset = struct.unpack('<iIIIq', read(input_data, 24))
+        if ref != 1 or size or capacity < count + 1 or not 24 <= offset <= 32:
+            raise RuntimeError('Qt allocation did not return the verified layout')
+        inferior.write_memory(input_data + 4, struct.pack('<I', count))
+        inferior.write_memory(input_data + offset, encoded + b'\0\0')
+        set_editor_text(input_data)
+        try:
+            validate_route()
+            text_matches = editor_text() == marker
+            send_enabled = button_enabled()
+            print(f'NATIVE_STAGE_STATE text_matches={text_matches} send_enabled={send_enabled}', flush=True)
+            if not text_matches:
+                raise RuntimeError('The native draft or Send state did not match')
+            print('NATIVE_DRAFT_VERIFIED', flush=True)
+        finally:
+            if config['mode'] == 'stage-check':
+                validate_route()
+                if editor_text() == marker:
+                    set_editor_text(shared_null)
+                if editor_text() or button_enabled():
+                    raise RuntimeError('The temporary test draft was not cleared')
+                print('NATIVE_DRAFT_CLEARED', flush=True)
+    finally:
+        if input_data:
+            release_qstring(input_data)
+        call(0xA66E220, 'void', ('void *',), (scratch,))
+
+
+
+BUTTON_CLASSES = {0xA8750F0: 'mmui::XOutlineButton', 0xA8746B0: 'mmui::XButton'}
+
+
+def click_button(config):
+    """Click one visible, enabled client button after checking its class, label and state.
+
+    ``XOutlineButton`` (Send, Log In) goes through its own click function; an
+    ``XButton`` (text links such as Switch Account) has no such function, so
+    its parameterless ``clicked()`` signal is emitted through ``qt_metacall``,
+    exactly what the widget does on a mouse release.
+    """
+    inferior = gdb.selected_inferior()
+    base, button = config['base'], config['button']
+
+    def read(address, size):
+        return inferior.read_memory(address, size).tobytes()
+
+    def pointer(address):
+        return struct.unpack('<Q', read(address, 8))[0]
+
+    def word(address):
+        return struct.unpack('<I', read(address, 4))[0]
+
+    def call(offset, result, types, args):
+        params = ', '.join(f'({kind}){value:#x}' for kind, value in zip(types, args))
+        return gdb.parse_and_eval(f'(({result} (*)({", ".join(types)})){base + offset:#x})({params})')
+
+    def meta_string(meta, index):            # Qt 5 QByteArrayData table
+        entry = pointer(meta + 8) + 24 * index
+        size, offset = word(entry + 4), struct.unpack('<q', read(entry + 16, 8))[0]
+        return read(entry + offset, size).decode(errors='replace') if 0 < size < 256 else ''
+
+    vtable = pointer(button) - base
+    if vtable not in BUTTON_CLASSES:
+        raise RuntimeError('The object is no longer a client button')
+    data = pointer(button + 0x120)
+    _, size, _, _, offset = struct.unpack('<iIIIq', read(data, 24))
+    if not 0 < size < 64 or not 0 < offset < 2**31:
+        raise RuntimeError('Unreadable button label')
+    label = read(data + offset, size * 2).decode('utf-16-le')
+    if label not in config['labels']:
+        raise RuntimeError(f'The button label changed to {label!r}')
+    attributes = word(pointer(button + 0x28) + 8)
+    if not attributes >> 15 & 1 or attributes & 1:       # WA_WState_Visible, WA_Disabled
+        raise RuntimeError(f'The {label!r} button is hidden or disabled')
+    meta = int(gdb.parse_and_eval(f'((void *(*)(void *)){pointer(pointer(button)):#x})((void *){button:#x})'))
+    own = pointer(meta + 16)
+    if meta_string(meta, word(own + 4)) != BUTTON_CLASSES[vtable]:
+        raise RuntimeError('Unexpected button class')
+    if vtable == 0xA8750F0:
+        print('NATIVE_BUTTON_CLICK_STARTED ' + label, flush=True)
+        call(0x5E81670, 'void', ('void *',), (button,))
+        print('NATIVE_BUTTON_CLICK_RETURNED', flush=True)
+        return
+    # Absolute index of the own parameterless clicked() signal.
+    inherited, parent = 0, pointer(meta)
+    while parent:
+        inherited += word(pointer(parent + 16) + 16)
+        parent = pointer(parent)
+    count, first, signals = word(own + 16), word(own + 20), word(own + 52)
+    index = next((k for k in range(min(count, signals))
+                  if meta_string(meta, word(own + 4 * first + 20 * k)) == 'clicked'
+                  and word(own + 4 * first + 20 * k + 4) == 0), None)
+    if index is None:
+        raise RuntimeError('The button has no clicked() signal')
+    argv = int(call(0xA66E210, 'void *', ('long',), (16,)))
+    if not argv:
+        raise RuntimeError('Failed to allocate debugger argument storage')
+    try:
+        inferior.write_memory(argv, b'\0' * 16)
+        print('NATIVE_BUTTON_CLICK_STARTED ' + label, flush=True)
+        gdb.parse_and_eval(f'((int (*)(void *, int, int, void **)){pointer(pointer(button) + 16):#x})'
+                           f'((void *){button:#x}, 0, {inherited + index}, (void **){argv:#x})')
+        print('NATIVE_BUTTON_CLICK_RETURNED', flush=True)
+    finally:
+        call(0xA66E220, 'void', ('void *',), (argv,))

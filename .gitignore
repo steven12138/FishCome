@@ -1,0 +1,12 @@
+.env
+*.session
+*.session-journal
+data/
+.venv/
+__pycache__/
+*.pyc
+config.toml
+config.toml.bak-*
+.webui_secret_key
+profiles/
+.codex-attachments/
