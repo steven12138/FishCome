@@ -70,6 +70,23 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "") -> tup
     examples = owner_examples(agent, key)
     examples_block = ("你平时真实说过的话（只学语气、长度和用词，不要照抄内容）：\n" + "\n".join(f"- {x}" for x in examples)
                       if examples else "")
+    # Similar moments from before and how the owner really answered (BM25 over the owner's own
+    # (incoming → reply) pairs; style_for keeps other people's words out of groups / other chats).
+    try:
+        style, _card = agent.style_for(key, agent.store.recent(key, 1200))
+        cue = " ".join(m.text for m in history[-4:] if not m.outgoing and m.text)[-300:]
+        similar = style.examples(cue, 5, key) if cue else []
+    except Exception:
+        similar = []
+    if similar:
+        rows = []
+        for ex in similar:
+            said = " / ".join(ex.get("owner") or [])
+            if not said:
+                continue
+            rows.append(f"- 对方：{ex['incoming']} → 你：{said}" if ex.get("incoming") else f"- 你：{said}")
+        if rows:
+            examples_block += "\n以前遇到差不多的话你是这么回的（学回法和长短，不照抄）：\n" + "\n".join(rows)
     corrections = agent.store.corrections(key, 4)
     if corrections:
         examples_block += "\n主人之前改过你的话（照改后的感觉来）：\n" + "\n".join(
