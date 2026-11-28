@@ -49,6 +49,7 @@ STAGE_TITLES = {
     "tool": "工具调用", "tool_result": "工具结果",
     "delivery": "发送", "delivery_skipped": "发送跳过",
     "turn_end": "本轮结束", "error": "错误", "cat_voice_retry": "猫娘语气重写", "self_review": "发送前自审", "llm_call": "模型调用", "core_request": "这轮看到的东西", "core_step": "想和动作", "core_fallback": "改用普通流程", "voice": "按本人口吻改写",
+    "planner_request": "看到的上下文（一份）", "planner_response": "想法和动作", "reply_request": "嘴：写出要说的话",
 }
 
 
@@ -102,6 +103,27 @@ def format_stage(stage: dict) -> str:
         if p.get("reasoning"):
             lines += ["**reasoning_content**", "```text", _clip(p["reasoning"]), "```"]
         lines += ["**raw output**", "```text", _clip(p.get("raw", "")), "```"]
+    elif name == "planner_request":
+        lines.append(f"- 第 {p.get('round', 0) + 1} 轮 · 可用工具：{', '.join(p.get('tools', []))}")
+        for m in p.get("messages", []):
+            role = {"system": "设定", "user": "看到的", "assistant": "我", "tool": "工具结果"}.get(m.get("role"), m.get("role"))
+            body = m.get("content") or ""
+            if m.get("tool_calls"):
+                body += "\n→ " + "\n→ ".join(f"{c['function']['name']}({c['function'].get('arguments', '')})"
+                                               for c in m["tool_calls"])
+            lines += [f"**{role}**", "```text", _clip(body, 8000), "```"]
+    elif name == "planner_response":
+        lines.append(f"- 用时 {p.get('seconds')}s")
+        if p.get("content"):
+            lines += ["```text", _clip(p["content"]), "```"]
+        for c in p.get("calls", []):
+            lines.append(f"- → `{c.get('name')}` {_clip(c.get('args', ''), 1200)}")
+    elif name == "reply_request":
+        lines.append(f"- 篇幅 {p.get('style')} · 参考本人原话 {p.get('examples', 0)} 条{' · 猫娘' if p.get('cat_mode') else ''}")
+        lines += ["**局面分析**", "```text", _clip(p.get("analyze", "")), "```"]
+        lines += ["**嘴的输出**", "```text", _clip(p.get("raw", "")), "```"]
+        for line in p.get("lines", []):
+            lines.append(f"- {line}")
     elif name == "decide_response":
         if p.get("reasoning"):
             lines += ["**reasoning_content**", "```text", _clip(p["reasoning"]), "```"]

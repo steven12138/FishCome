@@ -121,6 +121,8 @@ class MindContext:
             store.db.execute("CREATE TABLE IF NOT EXISTS focus_mind (id INTEGER PRIMARY KEY, payload TEXT)")
         self.state = MindState()
         self.screen_text = ""
+        self.memory = None          # focus.memory.Memory, set by the loop
+        self.recalled: list[str] = []   # what came to mind when this screen was opened
         self.load()
 
     # -- persistence --------------------------------------------------------------------
@@ -179,6 +181,10 @@ class MindContext:
         if self.state.scratch:
             self.close_session()
         self.state.focus = list(key)
+        if key == ("focus", "main"):
+            self.screen_text = "[屏幕] 你没打开哪个聊天，拿着手机在想事情。"
+            self.state.screen_until = time.time()
+            return
         history = self.store.recent(key, self.SCREEN_MESSAGES)
         lines, used = [], 0
         for m in reversed(history):
@@ -195,6 +201,21 @@ class MindContext:
         older = "（更早的消息没显示，需要就用 chat_history 翻）\n" if len(history) >= self.SCREEN_MESSAGES else ""
         self.screen_text = head + "\n" + older + ("\n".join(lines) or "（还没有消息）")
         self.state.screen_until = last.ts if last else 0.0
+        self.recall_for_screen(history)
+
+    def screen_people(self, history: list[Message]) -> list[str]:
+        return list(dict.fromkeys(m.sender_name for m in history if not m.outgoing and m.sender_name))
+
+    def recall_for_screen(self, history: list[Message]):
+        """What comes to mind by itself on seeing this chat (older than what is already in view)."""
+        self.recalled = []
+        if self.memory is None:
+            return
+        shown_from = min((e.ts for e in self.state.episodes[-40:]), default=time.time())
+        try:
+            self.recalled = self.memory.involuntary(self.screen_text, self.screen_people(history), shown_from)
+        except Exception as error:
+            log.info("involuntary recall failed: %s", error)
 
     def add_lines(self, messages: list[Message]):
         """New lines on the open screen while thinking."""
@@ -223,6 +244,8 @@ class MindContext:
         if not scratch:
             return
         key = self.focus
+        if title is None and key == ("focus", "main"):
+            title = "自己"
         if title is None:
             last = self.store.recent(key, 1) if key else []
             title = (last[-1].chat_title if last else "") or (key[1] if key else "自己")
@@ -250,7 +273,14 @@ class MindContext:
                 self._remember_fact(name, args, result)
         parts = [p for p in [thought.strip()[:200], "；".join(a for a in actions if a)] if p]
         if parts:
-            self.state.episodes.append(Episode(time.time(), title, "；".join(parts)))
+            text = "；".join(parts)
+            self.state.episodes.append(Episode(time.time(), title, text))
+            if self.memory is not None and key is not None and key != ("focus", "main"):
+                people = self.screen_people(self.store.recent(key, 30))
+                self.memory.remember("episode", text, chat=title, people=people,
+                                     importance=self.memory.importance(text, actions))
+            elif self.memory is not None:
+                self.memory.remember("episode", text, chat="自己", importance=self.memory.importance(text, actions))
         self.state.scratch = []
 
     @staticmethod
@@ -287,6 +317,8 @@ class MindContext:
             return
         self.state.facts = [f for f in self.state.facts if f.topic != topic]
         self.state.facts.append(Fact(time.time(), topic[:120], conclusion[:500], source[:200]))
+        if self.memory is not None:
+            self.memory.remember("fact", f"{topic[:120]}：{conclusion[:400]}", importance=4.0)
         while sum(len(f.topic) + len(f.conclusion) for f in self.state.facts) > self.FACT_BUDGET * 4:
             self.state.facts.pop(0)
 
@@ -316,6 +348,8 @@ class MindContext:
         if facts:
             parts.append("[之前查到/知道的]\n" + "\n".join(
                 f"- {f.topic}：{f.conclusion}" + (f"（{f.source}）" if f.source else "") for f in facts))
+        if self.recalled:
+            parts.append("[想起来的事（以前的，不一定和现在有关）]\n" + "\n".join(f"- {x}" for x in self.recalled))
         summary = self.state.summary
         labels = {"topics": "当前话题", "background": "关键背景", "progress": "进展与结论",
                   "pending": "未完事项", "agreements": "对话约定"}

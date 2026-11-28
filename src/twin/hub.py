@@ -212,6 +212,10 @@ class Hub:
     def dispatch(self, message: Message):
         from .group import batch_group_turn
 
+        if self.focus is not None:
+            self.focus.offer(message)
+            return
+
         if message.channel == "wechat" and message.chat_id != self.agent.cfg.wechat.sandbox_chat:
             self.agent.store.queue_attention(message, time.time(), running=True)
         actor = self.sessions.get(message.key)

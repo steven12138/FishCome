@@ -412,6 +412,48 @@ def mount(app, brain: Brain):
         tool_event("draw", {"concept": concept}, {"path": str(path), **sent})
         return {"ok": True, "path": str(path), **sent}
 
+    @app.get("/api/focus/state")
+    async def focus_state():
+        """The one context, module by module, plus what the main loop is doing (console 主循环 tab)."""
+        loop = getattr(brain.hub, "focus", None)
+        if loop is None:
+            return {"enabled": False}
+        mind = loop.mind
+        key = mind.focus
+        now = time.time()
+        people = loop.people(key) if key else ""
+        profiles = [{"name": n, "profile": p, "updated": u} for n, p, u in brain.store.db.execute(
+            "SELECT name, profile, updated FROM focus_people ORDER BY updated DESC LIMIT 20")]
+        memories = [{"ts": ts, "kind": k, "chat": c, "text": t, "importance": i, "recalls": r}
+                    for ts, k, c, t, i, r in brain.store.db.execute(
+                        "SELECT ts, kind, chat, text, importance, recalls FROM focus_memory ORDER BY ts DESC LIMIT 30")]
+        return {
+            "enabled": True, "busy": loop.busy,
+            "current": list(loop.current) if loop.current else None,
+            "focus": list(key) if key else None,
+            "focus_title": loop.tools._title(key) if key and key != ("focus", "main") else "（没开聊天）",
+            "wait_until": loop.wait_until, "consecutive_waits": loop.consecutive_waits,
+            "mood": round(loop.memory.mood(), 3), "mood_words": loop.memory.mood_words(),
+            "pending": [{"chat": list(k), "title": (v[-1].chat_title or k[1]) if v else k[1], "count": len(v),
+                         "due_in": round((loop.debouncers[k].deadline or now) - now, 1) if k in loop.debouncers else None}
+                        for k, v in loop.pending.items() if v],
+            "modules": {
+                "identity": loop.system(),
+                "people": people,
+                "recalled": mind.recalled,
+                "facts": [{"topic": f.topic, "conclusion": f.conclusion, "source": f.source} for f in mind.state.facts[-20:]],
+                "summary": mind.state.summary,
+                "episodes": [{"ts": e.ts, "chat": e.chat, "text": e.text} for e in mind.state.episodes[-40:]],
+                "screen": mind.screen_text,
+                "scratch": mind.state.scratch[-30:],
+                "tail": loop.tail(key) if key else "",
+            },
+            "sizes": {"screen": len(mind.screen_text), "scratch": sum(len(json.dumps(m, ensure_ascii=False))
+                                                                       for m in mind.state.scratch),
+                      "episodes": sum(len(e.text) for e in mind.state.episodes)},
+            "profiles": profiles, "memories": memories,
+        }
+
     @app.get("/api/brain/timeline")
     async def timeline(since: int = 0, limit: int = 300, chat: str = ""):
         """Read-only view for the console (same loopback-only bridge as the rest of /api)."""

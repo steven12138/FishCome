@@ -116,6 +116,19 @@ class Initiative:
         if not candidates:
             self._note(reason, "没有合适的人")
             return
+        focus = getattr(self.hub, "focus", None)
+        if focus is not None:
+            # One person, one loop: the urge to reach out is a thought in the main loop.
+            people = []
+            for c in candidates[:8]:
+                key = tuple(c["chat"]) if isinstance(c["chat"], (list, tuple)) else ("wechat", c["chat"])
+                people.append(f"- 「{c['title']}」(chat={focus.ids.of(key)})：{c.get('relationship', '')[:80]}"
+                              f" 最近：{' / '.join(str(x) for x in (c.get('last_lines') or [])[-2:])[:120]}")
+            seen = f"\n刚看到的：{json.dumps(finding, ensure_ascii=False)[:400]}" if finding else ""
+            focus.internal(f"{reason}。想想要不要主动找谁聊几句（没有想说的就不说，今天最多主动 {self.per_day} 次）{seen}\n"
+                           "可以找的人：\n" + "\n".join(people), None)
+            self.sent.append((time.time(), None))
+            return
         agent = self.hub.agent
         from .life import TracedLLM
         turn = uuid4().hex

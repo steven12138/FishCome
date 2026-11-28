@@ -54,6 +54,10 @@ class FocusLoop:
         self.llm = _flash(self.cfg, hub.agent.llm)
         self.ids = ChatIds(self.store)
         self.mind = MindContext(self.store, self.ids)
+        from .memory import Memory
+        self.memory = Memory(self.store, self.llm)
+        self.mind.memory = self.memory
+        self.last_activity = time.time()
         self.tools = Toolbox(self)
         self.debouncers: dict[tuple, Debouncer] = {}
         self.pending: dict[tuple, list[Message]] = {}
@@ -113,9 +117,9 @@ class FocusLoop:
             self.finish_wait("有人找我")
         self.wake.set()
 
-    def internal(self, text: str, key: tuple):
-        """Life, initiative or the owner's console asking for a look at a chat."""
-        self.internal_due.setdefault(tuple(key), []).append(text)
+    def internal(self, text: str, key: tuple | None):
+        """Life, initiative or the owner's console asking for a look at a chat (None: no chat, just thinking)."""
+        self.internal_due.setdefault(tuple(key) if key else MAIN, []).append(text)
         self.ensure_running()
         self.wake.set()
 
@@ -158,6 +162,7 @@ class FocusLoop:
                 self.finish_wait("等待到期")
             due = self.due_chats(now)
             if not due:
+                self.memory.maybe_reflect(self.mind.state.episodes, now - self.last_activity)
                 deadline = self.next_deadline()
                 self.wake.clear()
                 try:
@@ -176,8 +181,10 @@ class FocusLoop:
             self.mind.open(key, batch)
             for note in notes:
                 self.mind.add_note(f"[内部] {note}")
-            self.event("open", {"chat": list(key), "title": self.tools._title(key), "messages": len(batch),
+            self.event("open", {"chat": list(key), "title": "（没开聊天）" if key == MAIN else self.tools._title(key),
+                                "messages": len(batch),
                                 "switched": switched, "waiting": [self.tools._title(k) for k in due[1:]]})
+            self.memory.feel([m.text for m in batch if m.text])
             try:
                 await self.turn(key)
             except asyncio.CancelledError:
@@ -185,6 +192,11 @@ class FocusLoop:
             except Exception as error:
                 log.exception("focus turn failed")
                 self.event("error", {"chat": list(key), "error": f"{type(error).__name__}: {error}"[:500]})
+            self.last_activity = time.time()
+            if key != MAIN:
+                speakers = list({m.sender_id: m.sender_name for m in self.store.recent(key, 40)
+                                 if not m.outgoing and m.sender_id}.items())
+                self.memory.refresh_profiles(key, speakers)
             self.mind.save()
 
     # -- 3. read & decide --------------------------------------------------------------------
@@ -194,10 +206,14 @@ class FocusLoop:
 
     def people(self, key) -> str:
         """Who is in front of me: the relationship with this chat, and in a group, with the speakers."""
+        if key == MAIN:
+            return ""
         parts = []
         memory = self.hub.agent.relationship(key)
         if memory:
             parts.append(f"对这个聊天的印象：{memory[:500]}")
+        if not key[1].endswith("@chatroom") and (profile := self.memory.profile(key[1])):
+            parts.append(f"小档案 {profile}")
         if key[1].endswith("@chatroom"):
             seen = set()
             for m in reversed(self.store.recent(key, 30)):
@@ -206,7 +222,9 @@ class FocusLoop:
                 seen.add(m.sender_id)
                 private = (m.channel, m.sender_id)
                 note = (self.store.impression(private) or {}).get("text", "")
-                if note:
+                if profile := self.memory.profile(m.sender_id):
+                    parts.append(f"小档案 {profile}")
+                elif note:
                     parts.append(f"{m.sender_name}：{note[:200]}")
                 elif self.store.recent(private, 1):
                     parts.append(f"{m.sender_name}：和你有私聊")
@@ -222,6 +240,7 @@ class FocusLoop:
             lines.append(f"此刻在干嘛：{doing.get('activity')}（{doing.get('note', '')}，{doing.get('since')}–{doing.get('until')}）")
         if self.cfg.exploration.interests:
             lines.append("最近感兴趣的：" + "、".join(self.cfg.exploration.interests))
+        lines.append(f"心情：{self.memory.mood_words()}")
         stream = getattr(self.hub, "stream", None)
         if stream:
             threads = stream.threads()
@@ -235,8 +254,9 @@ class FocusLoop:
                                f"{last.render(40)}" + (f" 等{len(msgs)}条" if len(msgs) > 1 else ""))
         if banners:
             lines.append("手机上弹出来的别的聊天：\n" + "\n".join(banners[-6:]))
-        lines.append(f"当前打开的聊天编号：{self.ids.of(key)}")
-        if self.store.muted(key):
+        lines.append("现在没有打开聊天；要说话就在 reply 里写 chat 编号" if key == MAIN
+                     else f"当前打开的聊天编号：{self.ids.of(key)}")
+        if key != MAIN and self.store.muted(key):
             lines.append("（主人接管了这个聊天，不要发言）")
         lines.append(prompts.TURN)
         if self.consecutive_waits >= 3:

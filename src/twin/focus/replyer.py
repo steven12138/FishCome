@@ -61,6 +61,9 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "") -> tup
             who = "我自己" if found.outgoing else (found.sender_name or "对方")
             target_block = f"你要回应的是 {who} 的这句：{found.render(400)}"
     guidance = prompts.REPLY_STYLES.get(style, prompts.REPLY_STYLES["简短表达"])
+    mood = loop.memory.mood_words() if getattr(loop, "memory", None) else "平常"
+    if mood != "平常":
+        guidance += f"\n你现在{mood}，语气里可以带一点，但别刻意。"
     if cat:
         from ..agent import CAT_VOICE
         guidance += "\n【猫娘模式】对方在这个私聊里要你当猫娘，照下面的演法说：\n" + CAT_VOICE.rsplit("\n只输出", 1)[0]

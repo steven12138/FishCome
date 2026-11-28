@@ -74,7 +74,7 @@ DONE_TODO = _fn("done_todo", "把状态里 open_threads 的一件事划掉。",
 TELL_OWNER = _fn("tell_owner", "告诉主人本人：这事得他自己知道/处理（会弹通知）。", {
     "chat": CHAT, "reason": {"type": "string"}, "urgency": {"type": "string", "enum": ["low", "high"]}},
     ["reason"])
-RECALL = _fn("recall", "回想：对某个人/聊天的关系记忆、之前上网看到的东西。",
+RECALL = _fn("recall", "主动回想：以前发生过的事、和某个人的过往、之前查到过的东西、日记。想不起来某件事、别人提到过去的事时用。",
              {"chat": CHAT, "query": {"type": "string"}}, [])
 
 
@@ -108,6 +108,8 @@ class Toolbox:
 
     def _key(self, chat=None):
         key = self.loop.ids.key(chat) if chat else self.loop.current
+        if key == ("focus", "main"):
+            raise ValueError("现在没打开聊天，要写 chat 编号")
         if key is None or not self._allowed(key):
             raise ValueError(f"没有这个聊天编号：{chat}（先 list_chats 或 open_chat）")
         return key
@@ -254,6 +256,14 @@ class Toolbox:
 
     async def recall(self, query: str = "", chat: str = ""):
         out = {}
+        people = []
+        if chat:
+            key = self._key(chat)
+            people = list(dict.fromkeys(m.sender_name for m in self.store.recent(key, 40) if not m.outgoing))
+            if not key[1].endswith("@chatroom") and (profile := self.loop.memory.profile(key[1])):
+                out["profile"] = profile
+        if query or people:
+            out["memories"] = self.loop.memory.search(query or " ".join(people), people) or ["想不起来了"]
         if chat:
             key = self._key(chat)
             memory = (self.store.impression(key) or {}).get("text", "")
