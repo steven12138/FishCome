@@ -34,7 +34,7 @@ REPLY = _fn("reply", "在一个聊天里发言（生成并发送真正给对方�
         "不要原文引用，不写回复原因，不构想具体怎么回。")},
     "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"],
                     "description": "这次回复的篇幅：大家都说得很短时用简短表达；要解释复杂问题、贴代码或结果时用长回复"},
-    "content": {"type": "string", "description": "可选：必须原样发出的内容（代码、运行结果、链接），会原样作为一条消息发出"},
+    "content": {"type": "string", "description": "可选，只放必须一字不差发出的东西：代码、运行结果/报错原文、链接。普通的话不要放这里（会由你的嘴来说）"},
     "attach_emoji": {"type": "string", "description": "可选：再发一张表情包，写想表达的情绪或画面，例如“开心”“委屈捂脸”"},
     "after_reply": {"type": "string", "enum": ["continue", "wait"],
                     "description": "发完之后：wait（默认）结束本轮或按 wait_seconds 稍后再看；continue 继续思考和调用工具"},

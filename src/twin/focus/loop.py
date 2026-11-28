@@ -467,7 +467,9 @@ class FocusLoop:
         if self.cat_mode(key):
             from .. import cat_mode
             lines = [x for x in lines if not cat_mode.breaks_character(x)]
-        content = str(args.get("content") or "").strip()
+        content = self.verbatim(str(args.get("content") or "").strip(), lines)
+        if content:
+            lines = [x for x in lines if x.strip() not in content]
         self.store.trace(self.turn_id, key, "reply_request", {**trace, "analyze": analyze, "style": style,
                                                              "target": target, "lines": lines, "content": content})
         if not lines and not content:
@@ -503,6 +505,27 @@ class FocusLoop:
         if args.get("wait_seconds") is not None:
             self.wait(args.get("wait_seconds"))
         return {"result": f"已发出{note}，本轮结束", "lines": said}, True
+
+    @staticmethod
+    def verbatim(content: str, lines: list[str]) -> str:
+        """`content` is for things that must go out exactly (code, a computed result, a link).
+        Ordinary chat put there would be said twice next to what the replyer wrote."""
+        if not content:
+            return ""
+        import re as _re
+        exact = ("`" * 3 in content or _re.search(r"https?://", content)
+                 or sum(ch.isdigit() or ch in "=+-*/^()[]{}<>_." for ch in content) >= max(6, len(content) // 6)
+                 or _re.search(r"\b(?:def|import|print|return|Traceback|Error)\b", content))
+        if not exact:
+            return ""
+        def grams(t):
+            t = "".join(t.split())
+            return {t[i:i + 2] for i in range(len(t) - 1)}
+        said = grams(" ".join(lines))
+        mine = grams(content)
+        if said and mine and len(said & mine) / len(mine) > 0.6:
+            return ""          # the replyer already said it
+        return content
 
     async def speak(self, key, lines: list[str], content: str, target_id: str):
         from ..rhythm import Rhythm
