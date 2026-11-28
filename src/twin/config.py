@@ -134,6 +134,7 @@ class AgentConfig:
     lookups: bool = False         # before deciding, let the model search history / other chats / memory / web
     self_review: bool = False     # the agent approves, edits or drops its own draft before sending
     core_loop: bool = False       # one agent handles each event with WeChat-as-tools (native tool calling)
+    loop: str = ""                # "focus": the single main loop (twin/focus, after MaiBot); "" = per-chat sessions
     voice_pass: bool = False      # rewrite each reply's wording from the owner's real messages (same meaning)
 
 

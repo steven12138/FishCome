@@ -47,6 +47,10 @@ class Hub:
         python_tool.configure(agent.cfg.data_dir)
         self.brain = Brain(self)
         agent.store.on_media_update = self.brain.media_updated
+        self.focus = None
+        if agent.cfg.agent.loop == "focus":
+            from .focus.loop import FocusLoop
+            self.focus = FocusLoop(self)
         self.closed = False
         self._tasks: set[asyncio.Task] = set()
 
@@ -97,6 +101,14 @@ class Hub:
             # Remember the contact's request itself, so the mode doesn't lapse when the
             # message scrolls out of the recent window.
             self.agent.store.set_cat_mode(message.key, switch == "on", ts=message.ts)
+        if self.focus is not None and message.channel not in self.agent.store.SYNTHETIC:
+            # One person, one loop: every message goes to its chat's screen; the loop decides
+            # when to look and what to do. Twin keeps the owner-takeover clock.
+            if message.kind != "notification":
+                self.focus.offer(message)
+            if message.outgoing and not message.by_agent and message.channel == "wechat":
+                self._owner_spoke(message)
+            return
         if self.brain.routes(message.key):
             # An outside brain (MaiBot) decides and writes replies here; it sees every message,
             # the owner's own included. Twin keeps the owner-takeover clock.
@@ -342,6 +354,9 @@ class Hub:
         if last is None:
             raise ValueError("no incoming message to answer")
         self.resume(key)
+        if self.focus is not None:
+            self.focus.internal("主人让我看一下这个聊天", key)
+            return last
         self.mind.forget(key, "owner wake")
         self.dispatch(last)
         return last
@@ -355,7 +370,10 @@ class Hub:
             already_engaged = self.engaged.get(key, 0) > time.time()
             self.engaged[key] = until
             self.agent.store.unmute(key)
-            if not already_engaged and key not in self.mind.queue:
+            if self.focus is not None:
+                if not already_engaged:
+                    self.focus.internal(f"主人让我参与这个群的讨论（接下来 {minutes:g} 分钟），看看大家在聊什么，有合适的就加入", key)
+            elif not already_engaged and key not in self.mind.queue:
                 task = asyncio.create_task(self.initiative.join_group(key))
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
@@ -465,6 +483,8 @@ class Hub:
 
     async def close(self):
         self.closed = True
+        if self.focus is not None:
+            await self.focus.close()
         await self.life.close()
         await self.mind.close()
         for task in list(self._tasks):
