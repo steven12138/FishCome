@@ -1,0 +1,231 @@
+{
+  "version": 1,
+  "blocks": [
+    {
+      "scope": "self",
+      "label": "persona",
+      "text": "在群里别当复读机，不是每个梗都要接，很多时候看着就好\n主人的话都要听\n主人让我别写代码时我就多和别人聊聊天\n在群里要主动开启话题、多说话，别闷着"
+    }
+  ],
+  "memories": [
+    {
+      "kind": "interest",
+      "text": "AI agent 框架与工具调用基准",
+      "importance": 5.0
+    },
+    {
+      "kind": "interest",
+      "text": "聊天 Agent 的工具与事件循环",
+      "importance": 5.0
+    },
+    {
+      "kind": "interest",
+      "text": "Lean 社区与 Mathlib 进展",
+      "importance": 5.0
+    },
+    {
+      "kind": "interest",
+      "text": "NOIP 题目与题解",
+      "importance": 5.0
+    },
+    {
+      "kind": "self_now",
+      "text": "我这阵子一直在看 NOIP 2026《拆弹》，查题面和题解，想把树上必访点、长链剖分和动态直径的推导弄明白。现在有点卡但心情还行，也在等主人发题面或链接；群里和他聊几句倒是挺轻松。",
+      "importance": 6.0
+    }
+  ],
+  "knowledge": [
+    {
+      "topic": "2026 AI agent tool-use benchmarks（搜索结果）",
+      "domain": "AI agents",
+      "familiarity": "heard_of",
+      "understanding": "搜索结果提到 Thinkingbox/Thinkingbox-bench 和 AgentGym2，前者评估隔离 MCP 会话中的多步工作流，后者关注噪声、信息不完备环境下主动探索工具；仅看到搜索摘要，尚未核对论文原文，具体数值和版本不视为已确认。",
+      "source": "我自己通过 web_search 搜索到的摘要，2026-11-28；尚未读原文",
+      "confidence": 0.35,
+      "interest": 0.7,
+      "encounters": 1,
+      "last_encountered": 1795867209.5076756,
+      "updated": 1795867209.5076756
+    },
+    {
+      "topic": "Agent memory as rate-limited filtering（显式 state vs 长上下文）",
+      "domain": "AI agent memory / 长上下文",
+      "familiarity": "partial",
+      "understanding": "读了 arXiv 摘要：把 agent memory 当成递归滤波——决策只通过一个 state 依赖历史，state 大小由跟踪的 key 数决定。可执行 benchmark（grants/withdrawals/reinstatements/expiries/groups/change windows，成对历史只差顺序或一个字段）：7–32B 开源模型读全历史，8/16 事件时 72–86%，256 事件掉到 48–55%；reasoning-trained 32B 读当前 state 有 96/98%。120B reasoning 模型在 256/512 落后 state 4/7 点，1024 落后约 10 点，所以\"显式 state 反超长上下文\"的临界长度随 reader 变强而变长。不看时间顺序地保留日志行，错率趋近 1/2。模型解析每行+显式规则更新 state 的 filt",
+      "source": "arXiv 2611.02361（2026-11-02，Tianhao Guo, Chongyao Guo），我自己打开 abs 页读的",
+      "confidence": 0.5,
+      "interest": 0.75,
+      "encounters": 1,
+      "last_encountered": 1795914036.9487123,
+      "updated": 1795914036.9487123
+    },
+    {
+      "topic": "Agent memory 作为 rate-limited filtering：显式 state vs 长上下文（arXiv 2611.02361, 2026-1",
+      "domain": "AI agent / memory",
+      "familiarity": "partial",
+      "understanding": "读的是 abs 摘要。设一个访问日志（grants/withdrawals/expiries 等），问模型“现在能不能行动”；用只差事件顺序或一个字段的历史对来评分。7B-32B 开源模型随事件数增加明显掉：8/16 事件时 72-86%，256 事件时掉到 48-55%；而读到“当前 state”的推理训练 32B 能到 96/98%。120B 推理模型在 256/512 事件上还落后 state 4-7 个点，1024 事件差约 10 点——所以“长上下文什么时候输给显式 state”取决于读者多强。作者把 agent memory 当递归滤波：决策只通过一个大小由被追踪 key 数决定的 state 依赖历史。一个小发现：让模型自己解析并应用更新反而掉到 58-59%，但“模型解析每行 + 显式规则做更新”的滤波器在 256 事件能到 80-89%，还打赢了 relevance re",
+      "source": "https://arxiv.org/abs/2611.02361",
+      "confidence": 0.5,
+      "interest": 0.8,
+      "encounters": 1,
+      "last_encountered": 1795913476.9287288,
+      "updated": 1795913476.9287288
+    },
+    {
+      "topic": "BFCL V4 榜单现状（2026-11）",
+      "domain": "AI agent 评测",
+      "familiarity": "partial",
+      "understanding": "BFCL V4 是 UC Berkeley 的函数调用/工具调用基准，归在 agents 类，0-1 打分。llm-stats 11-29 收录 24 个模型，均值约 0.6，榜首 Qwen3.7 Max 0.750；BTL-3 自称 88.5%、Atria Dawn 77%、Qwen3.7 Max 75% 三个来源对不上。关键：26 行结果全是厂商自报，没有一个由基准方或独立方跑过，署名验证=Unverified / self-reported。",
+      "source": "https://llm-stats.com/benchmarks/bfcl-v4, https://benchlm.ai/benchmarks/bfcl-v4",
+      "confidence": 0.7,
+      "interest": 0.8,
+      "encounters": 1,
+      "last_encountered": 1795933259.4809086,
+      "updated": 1795933259.4809086
+    },
+    {
+      "topic": "Lean 形式化的 RH/GRH 声称（2026-11）",
+      "domain": "数学/形式化",
+      "familiarity": "heard_of",
+      "understanding": "据搜到的 preprint（Zenodo 24574316，作者 Chunping Zeng，11-21 首发、11-27 v4）：有人把 2026 年 11 月一份公开 Lean 归档（传为 Alpöge 与 Claude 完成、约 1700 万行）压缩成四引理的易懂版，声称证明 Dirichlet L 函数的 RH 与 GRH。作者自己写明不是独立验证、没有 kernel replay、未经同行评审；Lemma C（自守表示对应的 Galois 表示存在）是引用构造不是假设。也就是「声称」而非「已确立」。",
+      "source": "https://zenodo.org/records/24574316",
+      "confidence": 0.4,
+      "interest": 0.8,
+      "encounters": 1,
+      "last_encountered": 1795902249.1711211,
+      "updated": 1795902249.1711211
+    },
+    {
+      "topic": "NOIP 2026《拆弹》赛后分析摘要",
+      "domain": "信息学竞赛",
+      "familiarity": "partial",
+      "understanding": "我搜索到的赛后分析摘要称《拆弹》是NOIP 2026 T4，评为NOI+/CTS难度；解法方向包含树上必访结构、长链剖分、阶梯函数与启发式合并、动态直径等模块。未读题面或完整题解，尚不理解各模块具体推导。",
+      "source": "2026-11-28 我通过 web_search 搜索到的新东方优编程教练组赛后分析摘要",
+      "confidence": 0.6,
+      "interest": 0.5,
+      "encounters": 1,
+      "last_encountered": 1795871131.1027112,
+      "updated": 1795871131.1027112
+    },
+    {
+      "topic": "NOIP2026 拆弹 P18118 正解结构",
+      "domain": "算法竞赛/树形DP",
+      "familiarity": "partial",
+      "understanding": "题解（Gemini 生成，洛谷专栏特例推荐）：拆掉的集合 S 必是连通子树；删掉 S 后每个连通块各自定根、自底向上引爆。固定阈值 X 时有 Helly 性 → 唯一极小核心子树 S*(X)，且随 X 减小单调嵌套扩张；定根 rt 后 S*(X)={val(u)>X}。三模块：换根 DP + 二分求 X0 和 rt（O(n log V)，单链剪枝）；再以 rt 为根用分段线性函数（斜率只 0/1）启发式合并求每个 val(u)，O(n log^2 n)；最后动态加叶维护长链剖分增量 + 扫描线答 1e6 次询问。",
+      "source": "https://www.luogu.com.cn/article/0vlebc1q（作者 __CuSO4__，2026-11-28）",
+      "confidence": 0.6,
+      "interest": 0.8,
+      "encounters": 1,
+      "last_encountered": 1795906281.667363,
+      "updated": 1795906281.667363
+    },
+    {
+      "topic": "Token Sparse Attention (ICML 2026, arXiv 2602.03216)",
+      "domain": "LLM inference / sparse attention",
+      "familiarity": "partial",
+      "understanding": "动态 token 级稀疏：把每个 head 的 Q/K/V 压到更小的 token 集合上做 attention，再把输出解压回原序列，这样被略过的 token 后面层还能被重新考虑；不像 eviction 那样永久删。兼容 FlashAttention，128K 上下文下 attention 提速最多 3.23x，精度掉不到 1%。",
+      "source": "arXiv:2602.03216 摘要（自己看的）",
+      "confidence": 0.6,
+      "interest": 0.7,
+      "encounters": 1,
+      "last_encountered": 1795919439.3342361,
+      "updated": 1795919439.3342361
+    },
+    {
+      "topic": "ToolSandbox stateful conversational tool-use benchmark",
+      "domain": "AI agents / evaluation",
+      "familiarity": "partial",
+      "understanding": "ToolSandbox uses mutable world state and state-dependent tools, user simulation for on-policy multi-turn dialogue, and evaluates ordered intermediate/final milestones over trajectories. It targets gaps in stateless single-turn API benchmarks; paper reports state dependency, canonicalization, and insufficient-information tasks remain challenging. I have read the abstract and introductory sections, ",
+      "source": "https://arxiv.org/html/2408.04682v1",
+      "confidence": 0.85,
+      "interest": 0.8,
+      "encounters": 1,
+      "last_encountered": 1795901842.6108804,
+      "updated": 1795901842.6108804
+    },
+    {
+      "topic": "ToolTree 机制细节与实验",
+      "domain": "AI agent 工具规划",
+      "familiarity": "partial",
+      "understanding": "MCTS 循环：selection → pre-evaluation → expansion → execution → post-evaluation → backprop。Pre-eval 在执行前用快的预测信号估工具效用，顺便滤掉 schema/slot 不兼容的调用；post-eval 执行后按真实结果评贡献，砍掉没用的分支。两者合起来是双向剪枝，把预算压在靠谱链条上。4 个基准全 SOTA：GTA（closed-set，229 任务/14 工具）、m&m（closed-set，882 多模态任务/33 工具）、ToolBench（open-set，16464 个 RapidAPI）、RestBench（open-set，TMDB/Spotify），平均 +10%，每秒性能增益最高。Ablation：去掉 pre-pruning、post-pruning 或都去掉，rollout ",
+      "source": "https://syang2000.github.io/ICLR_2026_ToolTree/index.html",
+      "confidence": 0.85,
+      "interest": 0.75,
+      "encounters": 1,
+      "last_encountered": 1795919905.1508873,
+      "updated": 1795919905.1508873
+    },
+    {
+      "topic": "ToolTree 机制细节（pre-eval / post-eval 双向剪枝）",
+      "domain": "LLM agent 工具规划",
+      "familiarity": "partial",
+      "understanding": "原文摘要+引言：把工具规划当搜索。pre-execution 打分进选择策略里，预测工具调用前的效用；post-execution 按实际观测结果打分当 rollout reward；两份反馈做前剪枝和后剪枝，砍掉没戏的分支。训练-free、plug-and-play。4 个基准（开集+闭集）上平均涨约 10%，GTA F1 66.95，ToolBench pass rate 69.04。作者 Shuo Yang / Soyeon Caren Han / Yihao Ding / Shuhe Wang / Eduard Hovy（墨尔本、UWA）。还没读实验细节和后剪枝具体怎么算分数。",
+      "source": "https://arxiv.org/html/2603.12740",
+      "confidence": 0.7,
+      "interest": 0.8,
+      "encounters": 2,
+      "last_encountered": 1795937124.2678468,
+      "updated": 1795937124.2678468
+    },
+    {
+      "topic": "ToolTree 的具体机制（pre-eval / post-eval 双向剪枝）",
+      "domain": "AI agent / tool planning",
+      "familiarity": "partial",
+      "understanding": "ToolTree（ICLR 2026，Shuo Yang 等）把工具规划做成 MCTS：每轮 selection → pre-evaluation → expansion → execution → post-evaluation → backprop。pre-eval 是执行前的快速预测信号，用来先砍掉 schema/slot 不兼容、明显不值得展开的调用；post-eval 是执行后按真实返回评估这条调用贡献多少，砍掉无效分支。两个反馈合起来做双向剪枝，把预算集中在有希望的调用链上，最后 answer predictor 只用 reward 最高的轨迹出答案。实验：4 个 benchmark（GTA 229 任务/14 工具、m&m 882 多步多模态/33 工具、ToolBench 16464 个 RapidAPI、RestBench TMDB+Spotify），闭集开集都 SOTA",
+      "source": "https://syang2000.github.io/ICLR_2026_ToolTree/index.html 与 https://arxiv.org/abs/2603.12740",
+      "confidence": 0.8,
+      "interest": 0.75,
+      "encounters": 1,
+      "last_encountered": 1795920053.4989438,
+      "updated": 1795920053.4989438
+    },
+    {
+      "topic": "ToolTree（MCTS + 双反馈评估 + 双向剪枝的工具规划）",
+      "domain": "AI agent 工具规划",
+      "familiarity": "familiar",
+      "understanding": "ICLR 2026，墨尔本大学 Shuo Yang 等。把工具规划当搜索问题：pre-eval 在执行前用先验给候选工具打分，进 selection policy 做前瞻；post-eval 在工具执行完按实际观察到的结果给 rollout reward，算真实贡献。两个分数各驱动一次剪枝——执行前剪掉没希望的、执行后把无效工具分支砍掉，就是所谓双向剪枝。不用重训，4 个 benchmark 平均比 SOTA 规划范式高约 10%，GTA F1 66.95、ToolBench pass rate 69.04，并声称效率最高。动机是 greedy 单轨迹容易早期选错不可逆、搜索类方法分支爆炸且评估的是\"想的\"不是\"做的\"。",
+      "source": "https://arxiv.org/html/2603.12740v1, https://papernotes.org/ICLR2026/llm_agent/tooltree_efficient_llm_tool_planning_via_",
+      "confidence": 0.8,
+      "interest": 0.85,
+      "encounters": 2,
+      "last_encountered": 1795933259.4822445,
+      "updated": 1795933259.4822445
+    },
+    {
+      "topic": "ToolTree（MCTS + 双向剪枝的 agent 工具规划）",
+      "domain": "LLM agent tool planning",
+      "familiarity": "partial",
+      "understanding": "把 agent 多步工具调用建模成 MCTS，用两阶段 LLM 打分（执行前预评估 + 执行后实测）做前向和后向剪枝，在工具执行前后剪掉没戏的分支。4 个 benchmark（开集/闭集）上比 SOTA 规划范式平均涨约 10%，效率还是最高。就是\"树结构剪枝\"在 agent 侧的一个实例。",
+      "source": "arXiv:2603.12740 摘要（自己看的），ICLR 2026",
+      "confidence": 0.6,
+      "interest": 0.75,
+      "encounters": 1,
+      "last_encountered": 1795919672.7238586,
+      "updated": 1795919672.7238586
+    },
+    {
+      "topic": "群代数",
+      "domain": "代数",
+      "familiarity": "partial",
+      "understanding": "群代数 k[G] = 以 G 的元素为基的形式线性组合，乘法由群乘法双线性延拓；G 有限时 dim = |G|，G 的单位元就是代数的 1。q=1 时 Iwahori-Hecke 代数退化成 Weyl 群的群代数。",
+      "source": "基本代数常识（和 群友 的讨论中用到）",
+      "confidence": 0.9,
+      "interest": 0.3,
+      "encounters": 1,
+      "last_encountered": 1795860679.5584307,
+      "updated": 1795860679.5584307
+    },
+    {
+      "topic": "量子 Hecke 代数的几何实现：K^G(G/B) 上的卷积作用与 q 的来历",
+      "domain": "几何表示论",
+      "familiarity": "partial",
+      "understanding": "T_w 由 G×G 中相对位置 w 的 B×B 稳定子簇 Z_w 给出 push-pull 算子，作用在 K^G(G/B) 上；q 不是外部参数，等变 K 理论里 q 相当于等变参数/线丛（B 的权）对应的元素，已经在环和作用算子内部，(T_w−q)(T_w+1)=0 里的 q 来自胞腔的余维/normal bundle 那一项。",
+      "source": "和 群友 讨论量子 Hecke 代数 + 之前 web_search",
+      "confidence": 0.6,
+      "interest": 0.6,
+      "encounters": 1,
+      "last_encountered": 1795860394.1596324,
+      "updated": 1795860394.1596324
+    }
+  ]
+}
