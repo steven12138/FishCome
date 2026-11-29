@@ -9,11 +9,11 @@ the owner and recall.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import logging
 import time
 from collections import Counter
+from contextlib import AsyncExitStack
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,12 @@ CHAT = {"type": "string", "description": "聊天编号，如 c1；不填就是�
 REPLY = _fn("reply", "在一个聊天里发言；先想清社交行为，再把表达意图交给嘴。", {
     "chat": CHAT,
     "msg_id": {"type": "string", "description": "可选：要回应的那条消息的 msg_id；省略表示在这个聊天里主动说话"},
+    "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "只是能接一句"], "description": (
+        "群聊必填：这事和你有什么关系。叫我=@你、回复你、点名问你、叫你的名字；"
+        "在说我=在聊你、聊你刚说过的话或你做的事；"
+        "该我说=有人在问、大家卡在那等一个答案，而你确实知道别人还没说出来的具体东西（顺手说说自己的情况、"
+        "附和、补一句感叹都不算）；只是能接一句=话不是冲你来的，你只是觉得可以搭一句。"
+        "选“只是能接一句”这条不会发出去，等于旁听。私聊不用填。")},
     "chat_anlyze": {"type": "string", "description": (
         "用一段话（约 100-200 字）描述局面和事实：谁在跟谁说、聊到哪、你要接的是哪句；"
         "工具查到的事实结论写进来。只写局面/事实，不要写完整答案，不要构想说出口的话。")},
@@ -45,10 +51,7 @@ REPLY = _fn("reply", "在一个聊天里发言；先想清社交行为，再把�
                                                    "discussion", "deliberate_answer", "silence"],
                        "description": "认知投入模式；简单反应用 minimal/acknowledge，别每次都搞完整社交结构"},
     "target_length": {"type": "string", "description": "目标长度：一个词 / 一句 / 1-2句 / 2-3句 / 长一点"},
-    "personal_knowledge": {"type": "string", "enum": ["not_applicable", "expert", "familiar", "partial",
-                                                      "heard_of", "unknown", "misunderstood"],
-                           "description": "你对这个话题的个人知识程度（不是模型知识）；社交闲聊填 not_applicable"},
-    "knowledge_topic": {"type": "string", "description": "可选：这个知识问题的话题名（用于查你的个人知识记忆）"},
+    "knowledge_topic": {"type": "string", "description": "可选：准确的主题、题名或关键词"},
     "certainty": {"type": "string", "enum": ["sure", "think_so", "unsure", "no_idea"],
                   "description": ("你对要说出口的事实/判断有多确定：亲眼见过、亲手算过、本来就熟才 sure；"
                                   "看了一条消息、搜了一次、说法不一 → think_so 或 unsure；不要把没把握的事说成定论。"
@@ -59,11 +62,13 @@ REPLY = _fn("reply", "在一个聊天里发言；先想清社交行为，再把�
     "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"],
                     "description": "篇幅兜底；优先听 target_length"},
     "content": {"type": "string", "description": "可选，只放必须一字不差发出的东西：代码、运行结果/报错原文、链接。普通的话不要放这里（会由你的嘴来说）"},
-    "attach_emoji": {"type": "string", "description": "可选：再发一张表情包，写想表达的情绪或画面，例如“开心”“委屈捂脸”"},
+    "attach_emoji": {"type": "string", "description": "可选：说完再跟一张表情包：写状态里的编号（如 #12），或想表达的情绪/画面，例如“开心”“委屈捂脸”"},
     "after_reply": {"type": "string", "enum": ["continue", "wait"],
                     "description": "发完之后：wait（默认）结束本轮或按 wait_seconds 稍后再看；continue 继续思考和调用工具"},
+    "research_query": {"type": "string", "description": "可选：先回一句再实际查资料时填准确的搜索问题。查完继续回复结果。"},
+    "research_url": {"type": "string", "description": "可选：research_query 有明确的原文链接时，直接用浏览器打开。"},
     "wait_seconds": {"type": "integer", "description": "可选：after_reply=wait 时过多少秒再看一眼"},
-}, ["chat_anlyze", "dialogue_act", "personal_knowledge"])
+}, ["chat_anlyze", "dialogue_act"])
 
 WAIT = _fn("wait", "暂停思考，不发消息。不填 seconds 表示结束本轮、等新消息；填 seconds 表示过一会儿再看（新消息可能提前叫醒你）。",
            {"seconds": {"type": "integer", "description": "等待秒数"}})
@@ -83,14 +88,52 @@ SEARCH = _fn("search_messages", "在所有能看的聊天里搜关键词。\n适
              {"query": {"type": "string"}}, ["query"])
 
 WEB_SEARCH = _fn("web_search", (
-    "快速上网查真实、具体、可能变化的信息（几秒，返回答案和出处）。\n"
+    "上网搜：返回多个搜索引擎的结果（标题+摘要+链接），不会自动打开网页。\n"
+    "自己判断哪些相关：要看原文就 web_lookup(url=…) 或 browse(open)；只有真打开读过的才算看过。\n"
+    "看到的东西你自己判断靠不靠谱：像 AI 编的、标题党、自相矛盾的，可以直接吐槽、拆穿，别当资料一本正经地转述；"
+    "觉得有意思、想以后再看看的，用 note_knowledge 记下兴趣。\n"
     "适用：要说的话里有你没把握的事实——产品和功能怎么用、新闻、价格、政策、地名、数字、没听过的词或梗；别人让你查。\n"
     "不适用：问候、闲聊、接梗、表达情绪、主观看法；聊天里已经说清楚的事；为了显得认真而查。"),
     {"query": {"type": "string"}}, ["query"])
 WEB_LOOKUP = _fn("web_lookup", (
-    "用浏览器打开网页读原文（慢，几十秒）。\n"
+    "用独立浏览器操作网页。给 URL 时直接打开并等正文加载，返回页面文字；没有 URL 就在浏览器里搜索。\n"
     "适用：别人发来链接要你看；web_search 的答案不够、需要读具体页面。\n不适用：一句话能查到的事实（用 web_search）。"),
     {"query": {"type": "string"}, "url": {"type": "string"}}, ["query"])
+
+CAT_MODE = _fn("cat_mode", (
+    "开或关这个聊天的猫娘模式。对方想让你当猫娘/扮小猫，你愿意就开；对方不想玩了、或者聊正事了就关。"
+    "开着的时候写回复会用猫娘的演法（括号动作 + 喵），到设置的时长自动结束。要不要开由你判断。"), {
+    "on": {"type": "boolean"}, "chat": CHAT, "why": {"type": "string", "description": "一句话：为什么开/关"}}, ["on"])
+FEEL = _fn("feel", (
+    "这段聊天让你的心情、或者你对某个人的感觉变了：记一下（会慢慢回落）。"
+    "被夸、被关心、被逗开心、被凶、被冷落、被骂的时候用；平平常常的聊天不用。"), {
+    "mood": {"type": "number", "description": "心情变化，-0.5（很糟）到 0.5（很开心），不变填 0"},
+    "warmth": {"type": "number", "description": "对这个人的好感变化，-0.5 到 0.5，不变填 0"},
+    "person": {"type": "string", "description": "群里是对谁（名字或 id）；私聊不用填"},
+    "chat": CHAT, "why": {"type": "string"}}, [])
+REMEMBER = _fn("remember", (
+    "把以后要记得的事写进长期记忆。适用：跟别人说了关于自己的事（在干嘛、去哪、喜欢什么——以后别的聊天里说法要一致）、"
+    "发生了重要的事、学到一个以后有用的事实。答应别人要做的事用 note_todo，对某人定下的规矩用 edit_memory。"), {
+    "text": {"type": "string", "description": "第一人称一句话"},
+    "kind": {"type": "string", "enum": ["self", "episode", "fact"],
+             "description": "self=我说过的关于我自己的事；episode=发生的事；fact=事实"},
+    "importance": {"type": "number", "description": "1–10，越重要越不容易忘"},
+    "chat": CHAT}, ["text"])
+
+BROWSE = _fn("browse", (
+    "像人一样用浏览器（会保持在同一个页面上，一步一步来）。每次返回：网址、标题、上下还有几屏、"
+    "页面上能点/能填的东西编号 [i]，以及当前位置附近的正文。\n"
+    "open 打开网址；click 点第 i 个；type 往第 i 个框里填字（submit=true 顺手回车）；select 选下拉项；"
+    "scroll 往下/往上翻一屏；back 后退；extract 按 goal 把整页里相关的内容摘出来（长文章用它，不用一屏屏翻）。\n"
+    "适用：要登录才看得到的（知乎、小红书、B 站已经登录）、要点进去/翻页/搜索框/筛选的网站、web_search 打开的页面不够。\n"
+    "看到答案就停，回去 reply；同一个页面别来回点。"), {
+    "action": {"type": "string", "enum": ["open", "click", "type", "select", "scroll", "back", "extract"]},
+    "url": {"type": "string", "description": "open 用"},
+    "index": {"type": "integer", "description": "click/type/select 用：元素编号"},
+    "text": {"type": "string", "description": "type 填的字 / select 的选项文字"},
+    "submit": {"type": "boolean", "description": "type 后回车"},
+    "direction": {"type": "string", "enum": ["down", "up"]},
+    "goal": {"type": "string", "description": "extract 用：想从这页找什么"}}, ["action"])
 
 PYTHON = _fn("python", (
     "在隔离的 Python 沙盒里执行代码（没有网络、看不到主人的文件），返回输出或报错。结果要 print 出来。\n"
@@ -119,14 +162,22 @@ SEND_IMAGE = _fn("send_image", (
      "msg_id": {"type": "string", "description": "可选：某条图片消息的 msg_id"},
      "caption": {"type": "string", "description": "可选：一句配文"}}, ["chat"])
 SEND_MEME = _fn("send_meme", (
-    "从你画过的表情包库里翻一张旧图发出去（不重新生成）。不填 id 就按 mood/query 或当前聊天挑一张；"
-    "适合偶尔表达心情、接梗，不用每轮都发，也别连续刷同一张。\n"
-    "想画新画面用 draw_meme；想发别人发来的表情/图片用 send_image。"), {
+    "从你的表情包库发一张表情到聊天，可以单独发（不用先说话）。库里是各个群里大家发过的表情、你收藏的图、你自己画的图。"
+    "闲聊、接梗、回个情绪、不知道说啥的时候，一张贴切的表情常常比一句话自然。"
+    "按状态里的编号发最准；也可以写想表达的画面/情绪，挑最贴的一张。库里没合适的就 draw_meme 画。"), {
     "chat": CHAT,
-    "id": {"type": "integer", "description": "可选：表情包编号（看状态里的表情包库）"},
+    "id": {"type": "integer", "description": "可选：表情包编号（状态里“手边的表情包”）"},
     "mood": {"type": "string", "description": "可选：想表达的心情/状态，如 开心、无语、累、馋、摆烂"},
-    "query": {"type": "string", "description": "可选：画面/梗的关键词，例如 瘫在键盘前、吃饭、被塞进箱子"},
-    "caption": {"type": "string", "description": "可选：一句配文；大多数时候不配"}}, ["chat"])
+    "query": {"type": "string", "description": "可选：画面/梗，例如 瘫在键盘前、猫猫震惊、被塞进箱子"},
+    "caption": {"type": "string", "description": "可选：一句配文；大多数时候不配"}}, [])
+SAVE_MEME = _fn("save_meme", (
+    "把聊天里一张你觉得好用的表情或群里的图存进自己的表情包库（偷图），以后用 send_meme 发。"
+    "别人发的表情本来就会自动进库；特别喜欢、想记住什么时候用的，或者群里一张好玩的图片，用这个收藏，写上自己的用法。"
+    "别人私聊里的照片不收。"), {
+    "chat": CHAT,
+    "msg_id": {"type": "string", "description": "那条表情/图片消息的 msg_id"},
+    "note": {"type": "string", "description": "你自己的用法备注：什么情况下发它，比如“被说胖的时候”“装傻”"}},
+    ["msg_id"])
 
 NOTE_TODO = _fn("note_todo", (
     "把你自己决定要做的意图记下来（一次性的任务、长期规矩、条件性打算）。写“我打算…”，不要复述对方原话。"
@@ -145,7 +196,7 @@ NOTE_TODO = _fn("note_todo", (
 DONE_TODO = _fn("done_todo", "完成一件自己的打算（open_threads 里的意图），并留下一条 Episode。",
                 {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
 NOTE_KNOWLEDGE = _fn("note_knowledge", (
-    "把你自己在这次交流里接触/学到的一个概念记到个人知识里（不是模型的全知）。"
+    "把这次交流里值得以后复用的概念和来源记下来。"
     "familiarity：unknown / heard_of / partial / familiar / expert / misunderstood；写清你理解到哪、来源是谁、兴趣和把握。"
     "下次按这个水平说话，不要突然变专家。"), {
     "topic": {"type": "string", "description": "概念/话题名"},
@@ -166,6 +217,17 @@ TELL_OWNER = _fn("tell_owner", ("告诉主人本人：这事得他自己知道/�
                                 "适用：对方可能有危险、生病受伤、想不开；借钱转账要东西；认真的感情问题；要主人拍板的约定；对方生主人的气；"
                                 "只有主人本人能办的事。"), {
     "chat": CHAT, "reason": {"type": "string"}, "urgency": {"type": "string", "enum": ["low", "high"]}}, ["reason"])
+EDIT_MEMORY = _fn("edit_memory", (
+    "改自己的记忆块：和某个人/某个群定下的规矩，或自己的说话规矩。会一直带在身上，下次聊天照做。\n"
+    "适用：对方明确提要求且以后一直有效（“和我聊天不要加括号”“别叫我全名”），你答应了；对方收回了之前的要求。\n"
+    "不适用：一次性的事（用 note_todo）；玩笑；角色扮演/猫娘模式里的临时设定。"), {
+    "action": {"type": "string", "enum": ["add", "remove"]},
+    "text": {"type": "string", "description": "规矩，第一人称一句话，如“和ta聊天不加括号动作描写”"},
+    "scope": {"type": "string", "enum": ["person", "chat", "self"],
+              "description": "person=对说话的这个人（默认）；chat=对整个群；self=我自己在所有聊天里（只有主人要求时）"},
+    "chat": CHAT,
+    "person": {"type": "string", "description": "可选：群里具体是哪个人（名字或 id）；私聊不用填"}}, ["action", "text"])
+
 RECALL = _fn("recall", ("主动回想：以前发生过的事、和某个人的过往、之前查到过的东西、日记、你跟别人说过的关于自己的事。\n"
                         "适用：别人提到过去的事而你想不起来；想确认自己之前怎么说的。不适用：屏幕上已经有的内容。"),
              {"chat": CHAT, "query": {"type": "string"}}, [])
@@ -179,13 +241,13 @@ DISCOVER = _fn("discover_tools", (
 
 # Capability groups behind discover_tools (OpenAI-style namespaces); each loads as a whole.
 CATALOG: dict[str, dict] = {
-    "web": {"tools": ["web_lookup"], "about": "读网页原文、打开链接",
+    "web": {"tools": ["web_lookup", "browse"], "about": "读网页原文、打开链接、一步步操作网页（已登录知乎/小红书/B站）",
             "words": "网页 链接 网站 文章 原文 打开 浏览 读 页面 github 网址"},
     "python": {"tools": ["python"], "about": "执行代码、精确计算、验证程序、处理数据",
                "words": "代码 程序 运行 执行 报错 计算 算 数学 方程 矩阵 特征值 统计 数据 乘 除 积分 python 脚本 函数"},
     "social": {"tools": ["list_chats", "open_chat", "search_messages"], "about": "看别的聊天、跨聊天搜消息、去别的聊天说话",
                "words": "别的聊天 群 问问 帮我问 转告 告诉 那边 搜 找 消息 聊天记录"},
-    "creative": {"tools": ["draw_meme", "send_meme"], "about": "画梗图、翻旧表情包", "words": "画 图 梗图 表情包 p图 画面 表情 贴图"},
+    "creative": {"tools": ["draw_meme", "send_meme", "save_meme"], "about": "画梗图、发/收藏表情包", "words": "画 图 梗图 表情包 p图 画面 表情 贴图"},
 }
 # Deeper tools: loaded by a real signal (python reported a missing module / broken env).
 DEEP = {"python_env": ["pip_install", "python_reset"]}
@@ -206,14 +268,17 @@ class Toolbox:
         self.hub = loop.hub
         self.store = loop.store
         self.cfg = loop.cfg
+        self.session = None          # the browse tool's page, kept for the turn
+        self.session_stack = None
 
     ALL = {f["function"]["name"]: f for f in [REPLY, WAIT, CHAT_HISTORY, LIST_CHATS, OPEN_CHAT, SEARCH, WEB_SEARCH,
                                                 WEB_LOOKUP, PYTHON, PIP, PY_RESET, DRAW, SEND_IMAGE, SEND_MEME,
+                                                SAVE_MEME,
                                                 NOTE_TODO, DONE_TODO,
                                                 POSTPONE_TODO, CANCEL_TODO, NOTE_KNOWLEDGE, TELL_OWNER, RECALL,
-                                                DISCOVER]}
+                                                EDIT_MEMORY, BROWSE, CAT_MODE, FEEL, REMEMBER, DISCOVER]}
     CORE = ["reply", "wait", "chat_history", "recall", "note_todo", "done_todo", "postpone_todo", "cancel_todo",
-            "note_knowledge", "send_image", "tell_owner", "discover_tools"]
+            "note_knowledge", "edit_memory", "remember", "feel", "send_image", "tell_owner", "discover_tools"]
 
     def allowed(self) -> set[str]:
         """Tool policy (what may run at all) — separate from what is currently shown."""
@@ -222,21 +287,27 @@ class Toolbox:
         if self.cfg.agent.web_access:
             names.add("web_search")
             if self.cfg.exploration.browser_ws:
-                names.add("web_lookup")
+                names |= {"web_lookup", "browse"}
         if self.cfg.agent.python_tools and python_tool.available():
             names |= {"python", "pip_install", "python_reset"}
         if self.cfg.agent.draw_memes:
-            names |= {"draw_meme", "send_meme"}
+            names.add("draw_meme")
+        if hasattr(self.hub.channels.get("wechat"), "send_image"):
+            names |= {"send_meme", "save_meme"}
+        if self.cfg.wechat.cat_mode_enabled:
+            names.add("cat_mode")
         return names
 
     def specs(self, all_tools: bool = False) -> list[dict]:
         """Core tools + whatever this session opened with discover_tools (progressive disclosure)."""
         allowed = self.allowed()
-        shown = list(self.CORE) + (["web_search"] if "web_search" in allowed else [])
+        shown = [*self.CORE, *(name for name in ("web_search", "web_lookup", "browse") if name in allowed)]
         if "draw_meme" in allowed:
             shown.append("draw_meme")       # don't make drawing wait behind a capability switch
         if "send_meme" in allowed:
-            shown.append("send_meme")       # reusing a drawing is just as immediate
+            shown += ["send_meme", "save_meme"]     # a sticker is as immediate as a line of text
+        if "cat_mode" in allowed and self.loop.current and self.loop.current[0] == "wechat":
+            shown.append("cat_mode")
         names = allowed if all_tools else [*shown, *self.loop.loaded_tools]
         return [self.ALL[n] for n in dict.fromkeys(names) if n in allowed and n in self.ALL]
 
@@ -339,24 +410,113 @@ class Toolbox:
                          f"{self._line(m)}" for _, _, k, m in hits[:12]]}
 
     async def web_search(self, query: str):
-        from ..tools import deepseek_search
+        from ..tools import deepseek_search, search as web
+        if self.cfg.exploration.search_url or self.cfg.exploration.browser_ws or \
+                self.cfg.secret("BOCHA_API_KEY") or self.cfg.secret("TAVILY_API_KEY"):
+            try:
+                found = await asyncio.wait_for(web.search(self.cfg, query), 60)
+            except Exception as error:
+                log.info("web search failed (%s); trying the DeepSeek summary", type(error).__name__)
+                found = {"results": []}
+            if found.get("results"):
+                return {"results": [{k: r.get(k, "") for k in ("title", "url", "snippet", "date")}
+                                    for r in found["results"]],
+                        "evidence": ("这些只是搜索结果的标题和摘要，不算看过原文。哪些相关、值不值得打开由你判断："
+                                     "要看就 web_lookup(url=…) 或 browse(open)。"),
+                        "engines": found.get("engines", [])}
         try:
             found = await deepseek_search.web_search(self.cfg, query)
         except Exception as error:
-            return {"error": f"{type(error).__name__}: {error}"[:300]}
-        if not found:
-            return {"error": "现在没法搜"}
-        return {"answer": found["answer"][:900],
-                "sources": [{"title": s["title"], "url": s["url"]} for s in found["sources"][:4]]}
+            log.info("quick web search failed (%s); checking browser fallback", type(error).__name__)
+            found = None
+        if not found or not found.get("answer") or not found.get("sources"):
+            if self.cfg.exploration.browser_ws:
+                return await self.web_lookup(query)
+            return {"error": "快速搜索没有可核对的出处"}
+        result = {"summary": found["answer"][:900],
+                  "evidence": ("网页搜索没搜到相关原文；summary 是 DeepSeek 联网写的摘要，不是原文，可能是编的。"
+                               "没有原文支撑的别当事实说，可以直说还没搜到靠谱的"),
+                  "sources": [{"title": s["title"], "url": s["url"], "snippet": (s.get("snippet") or "")[:300]}
+                              for s in found["sources"][:4]]}
+        return result
 
     async def web_lookup(self, query: str, url: str = ""):
-        from ..tools.runner import explore
+        from ..tools.browser import Browser
         try:
-            finding = await asyncio.wait_for(explore(self.loop.llm, self.cfg.exploration, query,
-                                                     initial_url=url or ""), 240)
+            async with AsyncExitStack() as resources:
+                browser = Browser([], resources, endpoint=self.cfg.exploration.browser_ws)
+                if url:
+                    return await asyncio.wait_for(browser.read(url), 40)
+                sources = await asyncio.wait_for(browser.search_public(query), 40)
         except Exception as error:
             return {"error": f"{type(error).__name__}: {error}"[:300]}
-        return dataclasses.asdict(finding) if finding else {"error": "没找到可靠的原文"}
+        if not sources:
+            return {"error": "浏览器搜索没有返回可打开的结果"}
+        return {"sources": sources, "evidence": "浏览器中的候选结果，选相关链接打开原文"}
+
+    async def browse(self, action: str, url: str = "", index=None, text: str = "", submit: bool = False,
+                     direction: str = "down", goal: str = ""):
+        """One step in a browser page that stays open across this turn (browser-use's design:
+        numbered elements, act by index, extract by goal) — the planning stays in the main loop."""
+        from ..tools.browser import Browser
+        self.loop.browse_steps += 1
+        try:
+            if self.session is None:
+                self.session_stack = AsyncExitStack()
+                self.session = Browser([], self.session_stack, endpoint=self.cfg.exploration.browser_ws)
+            page = self.session
+            if action == "open":
+                if not url:
+                    return {"error": "open 要给 url"}
+                result = await asyncio.wait_for(page.open_url(url), 35)
+            elif action == "click":
+                result = await asyncio.wait_for(page.click_index(index), 25)
+            elif action == "type":
+                result = await asyncio.wait_for(page.type_index(index, text, bool(submit)), 25)
+            elif action == "select":
+                result = await asyncio.wait_for(page.select_index(index, text), 15)
+            elif action == "scroll":
+                result = await asyncio.wait_for(page.scroll(direction), 15)
+            elif action == "back":
+                result = await asyncio.wait_for(page.back(), 15)
+            elif action == "extract":
+                result = await asyncio.wait_for(self._extract(page, goal), 60)
+            else:
+                return {"error": f"没有这个动作：{action}"}
+        except (asyncio.TimeoutError, TimeoutError):
+            return {"error": "网页太慢，没等到；可以换个链接或稍后再试"}
+        except ValueError as error:
+            return {"error": str(error)[:300]}
+        except Exception as error:
+            return {"error": f"浏览器出错：{type(error).__name__}: {str(error)[:200]}"}
+        if action != "extract" and self.loop.current not in (None, ("focus", "main")):
+            self.loop.read_pages.pop(self.loop.current, None)
+        if action == "extract" and self.loop.current not in (None, ("focus", "main")):
+            self.loop.read_pages[self.loop.current] = {"source": result["url"], "title": result["title"],
+                                                       "page_text": result["content"]}
+        return result
+
+    EXTRACT = ("你在帮自己读一个网页。按“想找什么”，从网页全文里把相关的内容找出来：能逐字摘的就逐字摘，"
+               "数字、名字、步骤保持原样；没有相关内容就直说这页没有。只输出找到的内容，不要评论。")
+
+    async def _extract(self, page, goal: str) -> dict:
+        """browser-use's extract_content: the page's full text to a model call with the goal."""
+        full = await page.full_text()
+        if not goal:
+            return {**full, "content": full["text"][:6000]}
+        prompt = json.dumps({"想找什么": goal, "网址": full["url"], "标题": full["title"],
+                             "网页全文": full["text"][:30000]}, ensure_ascii=False)
+        content = await self.loop.llm.complete(self.EXTRACT, prompt)
+        return {"url": full["url"], "title": full["title"], "goal": goal, "content": content.strip()[:4000],
+                "page_chars": len(full["text"])}
+
+    async def close_browser(self):
+        if self.session_stack is not None:
+            try:
+                await self.session_stack.aclose()
+            except Exception:
+                pass
+        self.session = self.session_stack = None
 
     async def python(self, code: str):
         from ..tools import python as python_tool
@@ -383,6 +543,7 @@ class Toolbox:
 
     async def draw_meme(self, concept: str, why: str = "", self_portrait: bool = False, mood: str = "",
                         chat: str = ""):
+        from pathlib import Path
         from ..tools import draw
         key = self._key(chat)
         state = draw.status(self.store, cfg=self.cfg)
@@ -404,83 +565,106 @@ class Toolbox:
             return {"error": f"没画出来：{type(error).__name__}: {error}"[:300]}
         draw.finish(self.store, job, True)
         try:
-            meme = self.loop.memory.remember_meme(path, str(concept)[:600], str(mood or ""), bool(self_portrait))
+            self.loop.memory.remember_meme(path, str(concept)[:600], str(mood or ""), bool(self_portrait))
+            meme = self.loop.shelf.drew(Path(path), str(concept)[:400], str(mood or ""))
         except Exception as error:
             log.info("meme library skipped: %s", error)
             meme = 0
         sent = await self.loop.send_image(key, str(path))
+        if meme and sent in ("sent", "preview"):
+            self.loop.shelf.used(meme)
         return {"result": sent, "path": str(path), "meme": meme,
                 "hint": "以后想复用就用 send_meme(id=…)，不用重画"}
 
-    async def send_meme(self, chat: str, id: int = 0, mood: str = "", query: str = "", caption: str = ""):
-        """Send a picture from the meme library; never draw a new one here."""
-        from pathlib import Path
+    async def send_meme(self, chat: str = "", id: int = 0, mood: str = "", query: str = "", caption: str = ""):
+        """A sticker from my stash (stickers from the chats, ones I kept, my drawings); never draws."""
         key = self._key(chat)
-        memory = getattr(self.loop, "memory", None)
-        if memory is None:
-            return {"error": "表情包库没打开"}
-        explicit = int(id or 0)
-        if explicit:
-            meme = memory.meme(explicit)
+        cue = " ".join(x for x in (str(mood or ""), str(query or "")) if x).strip()
+        if not int(id or 0) and not cue:
+            return {"error": "写状态里的表情包编号，或者想表达的画面/情绪"}
+        return await self.shelf_send(key, int(id or 0), cue, str(caption or ""))
+
+    async def shelf_send(self, key, meme_id: int = 0, cue: str = "", caption: str = "") -> dict:
+        from pathlib import Path
+        shelf = self.loop.shelf
+        if meme_id:
+            meme = shelf.get(meme_id)
             if meme is None:
-                return {"error": f"库里没有 #{explicit}", "memes": memory.memes(8)}
+                return {"error": f"库里没有 #{meme_id}"}
+            others = []
         else:
-            explicit_cue = bool(str(mood or "").strip() or str(query or "").strip())
-            cue = " ".join(x for x in (str(mood or ""), str(query or "")) if x).strip()
-            if not cue:
-                recent = " ".join(m.text for m in self.store.recent(key, 6) if m.text)
-                cue = " ".join(x for x in (memory.mood_tags(), recent) if x).strip()
-            candidates = memory.meme_candidates(cue, 8)
-            if not candidates and cue:
-                # Nothing of my own fits: stickers other people sent are mine to reuse too.
-                sticker = await self._send_sticker(key, cue, str(caption or ""))
-                if sticker:
-                    return sticker
-            if not candidates and not explicit_cue:
-                candidates = memory.meme_candidates("", 8)   # nothing matches: just drop one old one
-            if not candidates:
-                available = memory.memes(8)
-                return {"error": "库里没有合适的表情包；想发新画面就 draw_meme",
-                        "memes": [{"id": m["id"], "mood": m["mood"], "concept": m["concept"][:120]}
-                                  for m in available]}
-            meme = candidates[0]
+            found = shelf.search(cue, 4)
+            if not found:
+                return {"error": "库里没有贴这个的表情包；换个说法找，或者 draw_meme 画一张，或者就用文字"}
+            meme, others = found[0], found[1:]
+        image = Path(meme["path"]).resolve()
         try:
-            image = Path(meme["path"]).resolve(strict=True)
-        except (OSError, RuntimeError):
-            return {"error": "这张图的文件不见了"}
-        root = (self.cfg.data_dir / "media").resolve()
-        try:
-            image.relative_to(root)
+            image.relative_to((self.cfg.data_dir / "media").resolve())
         except ValueError:
             return {"error": "这张图不在 data/media 里"}
         if not image.is_file():
             return {"error": "这张图的文件不见了"}
-        sent = await self.loop.send_image(key, str(image), str(caption or ""))
-        if sent == "sent":
-            memory.use_meme(meme["id"])
-        return {"result": sent, "id": meme["id"], "mood": meme["mood"],
-                "concept": meme["concept"][:160], "path": str(image)}
-
-    async def _send_sticker(self, key, cue: str, caption: str = "") -> dict | None:
-        """A collected sticker (received in some chat, described by vision) that fits the cue,
-        not one I sent in the last few hours."""
-        from . import emoji
-        recent = getattr(self.loop, "sticker_sent", {})
-        now = time.time()
-        for _ in range(3):
-            found = emoji.pick(self.store, self.cfg.data_dir / "media", cue)
-            if not found:
-                return None
-            path, description = found
-            if now - recent.get(path, 0) > 6 * 3600:
-                break
-        else:
-            return None
-        sent = await self.loop.send_image(key, path, caption)
+        if refusal := self._image_guard(key, str(image)):
+            return {"error": refusal}
+        sent = await self.loop.send_image(key, str(image), caption)
         if sent in ("sent", "preview"):
-            recent[path] = now
-            self.loop.sticker_sent = recent
-        return {"result": sent, "kind": "收藏的表情", "description": description[:120], "path": path}
+            shelf.used(meme["id"])
+        out = {"result": sent, "id": meme["id"], "description": meme["description"][:120]}
+        if others:
+            out["also_fits"] = [shelf.line(m) for m in others]
+        return out
+
+    async def save_meme(self, msg_id: str, note: str = "", chat: str = ""):
+        """Keep a sticker / group picture from a chat in my stash, with my own note on when to use it."""
+        from pathlib import Path
+        from . import emoji
+        key = self._key(chat)
+        here = self.loop.current
+        sources = [key] + ([here] if here and here not in (key, ("focus", "main")) else [])
+        found = None
+        for source in sources:
+            found = next((m for m in self.store.recent(source, 400) if m.msg_id == str(msg_id)), None)
+            if found:
+                break
+        if found is None:
+            return {"error": f"这个聊天里没找到 msg_id {msg_id}"}
+        if found.kind not in ("sticker", "image") or not found.media:
+            return {"error": "那条不是表情或图片（或者图还没下载下来）"}
+        if found.kind == "image" and not found.chat_id.endswith("@chatroom"):
+            return {"error": "私聊里的照片是别人的，不收进表情包库"}
+        path = Path(found.media)
+        if found.kind == "sticker":
+            path = emoji.sendable(path) or path
+        try:
+            path.resolve().relative_to((self.cfg.data_dir / "media").resolve())
+        except ValueError:
+            return {"error": "那张图不在 data/media 里"}
+        if not path.is_file():
+            return {"error": "那张图的文件不见了"}
+        meme_id = self.loop.shelf.keep(path, found.text or "", str(note or "")[:200],
+                                       found.chat_title or found.chat_id)
+        return {"result": "收进表情包库了", "id": meme_id, "description": (found.text or "")[:120],
+                "note": str(note or "")[:200]}
+
+    def _image_guard(self, key, path: str = "") -> str:
+        """A person doesn't send the same picture twice in a row, and doesn't answer someone who
+        wants words with picture after picture. Returns why not, or ""."""
+        from pathlib import Path
+        now = time.time()
+        mine = [m for m in self.store.recent(key, 20) if m.outgoing and m.by_agent and now - m.ts < 30 * 60]
+        if path:
+            target = str(Path(path).resolve())
+            for m in mine:
+                try:
+                    same = m.media and str(Path(m.media).resolve()) == target
+                except (OSError, RuntimeError):
+                    same = False
+                if same:
+                    return "这张图刚在这个聊天发过，别重复发；换一张，或者用文字说（reply）"
+        last = mine[-3:]
+        if len(last) >= 2 and sum(1 for m in last if m.media and not (m.text or "").strip()) >= 2:
+            return "最近在这里连着只发图没说话了，这次用文字回（reply），别再发图"
+        return ""
 
     async def send_image(self, chat: str, path: str = "", msg_id: str = "", caption: str = ""):
         """Forward an existing picture (a generated image or a message's media) to a chat."""
@@ -495,11 +679,20 @@ class Toolbox:
                 image = None
         if image is None and msg_id:
             found = None
-            for other in [key, *[c for c in self.store.chats() if c != key]]:
+            # Where a picture may come from: this chat, the one I'm looking at, or a group. Someone's
+            # photo from another private chat is not mine to forward.
+            here = self.loop.current
+            sources = [key] + ([here] if here and here != key and here != ("focus", "main") else [])
+            sources += [c for c in self.store.chats() if c not in sources and c[1].endswith("@chatroom")]
+            for other in sources:
                 found = next((m for m in self.store.recent(other, 400)
                               if m.msg_id == str(msg_id) and m.media), None)
                 if found:
                     break
+            if found is None and any(m.msg_id == str(msg_id) and m.media
+                                     for c in self.store.chats() if c not in sources
+                                     for m in self.store.recent(c, 400)):
+                return {"error": "那张图是别人私聊里的，不能转到这里"}
             if found:
                 image = Path(found.media)
         if image is None and not path and not msg_id:
@@ -577,6 +770,101 @@ class Toolbox:
             topic, familiarity=familiarity, understanding=understanding, source=source,
             domain=domain, interest=interest, confidence=confidence)
         return {"result": "记下了", "topic": topic} if topic else {"error": "要记哪个概念"}
+
+    async def cat_mode(self, on: bool, chat: str = "", why: str = ""):
+        key = self._key(chat)
+        if key[0] != "wechat" or not self.cfg.wechat.cat_mode_enabled:
+            return {"error": "这里不能开猫娘模式（设置里关着，或者不是微信）"}
+        self.store.set_cat_mode(key, bool(on), ts=time.time())
+        self.loop.event("cat_mode", {"chat": list(key), "on": bool(on), "why": str(why)[:120]})
+        minutes = self.cfg.wechat.cat_mode_minutes
+        return {"result": ("开了猫娘模式" + (f"，{minutes:g} 分钟后自动结束" if minutes and minutes > 0 else ""))
+                if on else "关了猫娘模式，回到平时说话"}
+
+    def _person(self, key, person: str = "") -> tuple[str, str]:
+        """(id, name) of who a group tool call is about: a name/id, or the latest speaker."""
+        if not key[1].endswith("@chatroom"):
+            return key[1], self._title(key)
+        wanted = str(person or "").strip()
+        speakers = [m for m in reversed(self.store.recent(key, 40)) if not m.outgoing and m.sender_id]
+        found = next((m for m in speakers if wanted and wanted in (m.sender_id, m.sender_name)), None)
+        found = found or (speakers[0] if speakers and not wanted else None)
+        if found is None:
+            raise ValueError(f"群里没找到「{wanted}」；person 写名字或 id")
+        return found.sender_id, found.sender_name
+
+    async def feel(self, mood: float = 0, warmth: float = 0, person: str = "", chat: str = "", why: str = ""):
+        memory = self.loop.memory
+        out = {}
+        try:
+            mood, warmth = float(mood or 0), float(warmth or 0)
+        except (TypeError, ValueError):
+            return {"error": "mood / warmth 要填数字"}
+        if mood:
+            memory.shift_mood(mood)
+            out["心情"] = memory.mood_words()
+        if warmth:
+            key = self._key(chat)
+            pid, name = self._person(key, person)
+            memory.shift_warmth(pid, warmth)
+            out["对" + name] = memory.warmth_words(pid) or "一般"
+            self.loop._people_key = None
+        self.loop.event("feel", {"mood": mood, "warmth": warmth, "why": str(why)[:120]})
+        return {"result": "记下了", **out} if out else {"result": "没变化"}
+
+    async def remember(self, text: str, kind: str = "episode", importance: float = 5, chat: str = ""):
+        memory = self.loop.memory
+        text = " ".join(str(text or "").split())[:400]
+        if not text:
+            return {"error": "要记什么"}
+        kind = kind if kind in ("self", "episode", "fact") else "episode"
+        try:
+            importance = max(1.0, min(10.0, float(importance or 5)))
+        except (TypeError, ValueError):
+            importance = 5.0
+        key = self._key(chat) if chat else (self.loop.current if self.loop.current not in (None, ("focus", "main")) else None)
+        if key:
+            recent = self.store.recent(key, 30)
+            private = not key[1].endswith("@chatroom")
+            memory.remember(kind, text, chat=self._title(key), importance=importance, chat_key=f"{key[0]}|{key[1]}",
+                            private=private and kind != "self",
+                            people=list(dict.fromkeys(m.sender_name for m in recent if not m.outgoing and m.sender_name)),
+                            person_ids=list(dict.fromkeys([m.sender_id for m in recent if not m.outgoing and m.sender_id]
+                                                          + ([] if not private else [key[1]]))))
+        else:
+            memory.remember(kind, text, chat="自己", importance=importance)
+        return {"result": "记住了", "kind": kind, "importance": importance}
+
+    async def edit_memory(self, action: str, text: str, scope: str = "person", chat: str = "", person: str = ""):
+        memory = self.loop.memory
+        key = self._key(chat)
+        group = key[1].endswith("@chatroom")
+        recent = self.store.recent(key, 40)
+        if scope == "self":
+            owners = set(self.cfg.agent.owner_ids)
+            if not any(m.sender_id in owners for m in recent[-12:] if not m.outgoing) and key[1] not in owners:
+                return {"error": "自己的说话规矩只有主人要求时才改；对这个人的要求用 scope=person"}
+            target, label, label_text = "self", "persona", "我自己的说话规矩"
+        elif scope == "chat" and group:
+            target, label, label_text = memory.chat_scope(key), "rules", f"和「{self._title(key)}」这个群的规矩"
+        else:
+            if group:
+                wanted = str(person or "").strip()
+                speakers = [m for m in reversed(recent) if not m.outgoing and m.sender_id]
+                found = next((m for m in speakers if wanted and wanted in (m.sender_id, m.sender_name)), None)
+                found = found or (speakers[0] if speakers and not wanted else None)
+                if found is None:
+                    return {"error": f"群里没找到「{wanted}」；person 写名字或 id"}
+                person_id, name = found.sender_id, found.sender_name
+            else:
+                person_id, name = key[1], self._title(key)
+            target, label, label_text = memory.person_scope(person_id), "rules", f"和{name}的规矩"
+        if action == "remove":
+            items = memory.remove_rule(target, text, label)
+        else:
+            items = memory.add_rule(target, text, label)
+        self.loop._people_key = None        # the people block is rebuilt with the new rule next request
+        return {"result": "记下了" if action != "remove" else "删掉了", "block": label_text, "items": items}
 
     async def tell_owner(self, reason: str, chat: str = "", urgency: str = "low"):
         key = self._key(chat) if chat else ("focus", "main")

@@ -28,7 +28,7 @@ CHARACTER = ("如果画面里出现你（大肥鱼 / DeepSeek 鲸鱼娘），严
              "蓝色渐变长发、呆毛、鲸类头鳍/耳鳍、蓝瞳、圆润 Q 版三头身、大鲸尾、深蓝白配色；"
              "不要画成普通人类、猫娘或其他角色。画面是别的主题时，不要硬把她加进去。")
 DRAW_POLICY = """drawing_available=true 时，群里轻松、有具体画面感、大家在接梗，或有人提到画图/表情包，就可以主动考虑 draw；不用等明确要求，也不必证明比文字更好。普通感叹、知识问答、严肃事不画。
-画之前核查必要性：这个画面是不是具体、好笑、能接住眼前的话？是就画；只是普通聊天、文字/表情就够，就不画。图本身就是回复，一轮最多一张。
+画之前核查必要性：这个画面是不是具体、好笑、能回应眼前的话？是就画；只是普通聊天、文字/表情就够，就不画。图本身就是回复，一轮最多一张。
 focus 写你接的是哪条；cue 写一两句具体画面描述，包括梗的视觉反差。不要贴聊天原话、人名、头像或其他私密信息，也不要先发一句说要画。"""
 
 
@@ -95,7 +95,7 @@ def finish(store, job: float, generated: bool):
 
 async def necessary(llm, concept: str, why: str, batch: list[Message]) -> bool:
     """Before spending a generation: is a picture actually needed here, or is text/emoji enough?"""
-    system = ("判断现在是否值得画一张图。明确要图、画面本身是具体好笑的视觉梗、或能自然接住眼前的玩笑/场景 → true；"
+    system = ("判断现在是否值得画一张图。明确要图、画面本身是具体好笑的视觉梗、或能自然回应眼前的玩笑/场景 → true；"
               "普通闲聊、普通感叹、知识问答、只是提到图、文字/表情就够 → false。"
               "只输出 JSON {\"draw\":true} 或 {\"draw\":false}，不要解释。")
     data = {"picture": concept[:600], "why": why[:300],
@@ -129,15 +129,25 @@ def _prompt(concept: str, self_portrait: bool) -> str:
             + json.dumps({"concept": concept[:600]}, ensure_ascii=False))
 
 
+def self_reference(cfg) -> Path | None:
+    """The character sheet self-portraits are drawn from: the profile's own (shipped with the repo,
+    `<profile>/references/self.png`), or one dropped into the data folder; None = persona text only."""
+    for path in (cfg.data_dir / "references" / "self.png", cfg.data_dir / "references" / "whale-girl-chibi.png",
+                 cfg.root / "references" / "self.png"):
+        if path.is_file():
+            return path
+    return None
+
+
 async def generate(cfg, concept: str, self_portrait: bool = False) -> Path:
     """Draw over the subscription's HTTP endpoint (about 20s); the `codex exec` CLI is the fallback."""
     from ..llm import codex_http
     if codex_http.available():
-        reference = cfg.data_dir / "references" / "whale-girl-chibi.png"
-        model = getattr(cfg.llm, "focus_model", "") or cfg.llm.codex_model or "gpt-6-luna"
+        reference = await asyncio.to_thread(self_reference, cfg) if self_portrait else None
+        model = (getattr(cfg.llm, "draw_model", "") or getattr(cfg.llm, "focus_model", "")
+                 or cfg.llm.codex_model or "gpt-6-luna")
         try:
-            png = await codex_http.generate_image(model, _prompt(concept, self_portrait),
-                                                  reference if self_portrait else None)
+            png = await codex_http.generate_image(model, _prompt(concept, self_portrait), reference)
         except LLMError as error:
             log.warning("draw over codex_http failed, falling back to the CLI: %s", error)
         else:
@@ -164,8 +174,8 @@ async def _generate_cli(cfg, concept: str, self_portrait: bool = False) -> Path:
     model = cfg.llm.selected_model if cfg.llm.backend in {"codex_cli", "codex_oauth"} else cfg.llm.codex_model
     if model:
         argv += ["-m", model]
-    reference = cfg.data_dir / "references" / "whale-girl-chibi.png"
-    if self_portrait and reference.is_file():
+    reference = await asyncio.to_thread(self_reference, cfg) if self_portrait else None
+    if reference is not None:
         argv += ["--image", str(reference)]
     code, out, _ = await _run([*argv, "-"], _prompt(concept, self_portrait), workdir, 145)
     if code:

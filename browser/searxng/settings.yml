@@ -1,0 +1,32 @@
+# SearXNG for Twin: a local metasearch the agent queries over JSON (no API key, nothing exposed
+# beyond 127.0.0.1). Chinese engines first: Bing / Baidu / Sogou / 360 cover 洛谷, CSDN, 知乎, 博客园.
+use_default_settings:
+  engines:
+    keep_only:
+      - bing
+      - baidu
+      - sogou
+      - 360search
+      - duckduckgo
+      - google
+      - wikipedia
+general:
+  instance_name: twin-search
+  enable_metrics: false
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "auto"
+  formats:
+    - html
+    - json
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  limiter: false          # only Twin talks to it, from this machine
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 8.0

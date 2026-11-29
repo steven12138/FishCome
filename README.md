@@ -2,6 +2,29 @@
 
 Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节奏：聊天由消息触发，兴趣探索由本机命令或空闲心跳触发。微信默认只在本地预览回复，是否真正发送由 `dry_run` 控制；Open WebUI 的聊天桥只写本地的 `api` 会话。
 
+## 开箱即用：大肥鱼（sandbox 小号 profile）
+
+仓库里带着完整（已脱敏）的人格：
+
+- `profiles/sandbox-agent/config.default.toml`：persona、模型、各项开关。第一次启动时复制成同目录的 `config.toml`（git 忽略），之后控制台设置页改的都写进 `config.toml`。
+- `profiles/sandbox-agent/seed.json`：它自己长出来的部分（关于自己的规矩、兴趣、个人知识），第一次启动时导入，之后只补缺、不覆盖。
+- `profiles/sandbox-agent/references/self.png`：画自画像用的设定图（CC BY-NC-SA 4.0，署名见同目录 `ATTRIBUTION.md`）。
+
+聊天记录、人物档案、日记、媒体都不在仓库里，各自从零开始积累。架构见 `docs/ARCHITECTURE.md`。
+
+需要的东西（Arch Linux + Wayland 上验证）：
+
+1. **代码与依赖**：`uv sync --locked`；`uv tool install --python 3.12 open-webui`；`podman`；`gdb`；`bubblewrap`；`sqlcipher`。
+2. **密钥**：`cp .env.example .env`，至少填 `DEEPSEEK_API_KEY`。画图和主 LLM 用 ChatGPT 订阅：`codex login`。
+3. **沙盒微信**：装 `wechat-universal`（4.1.13），`python -m wxkit sandbox start agent`，`python -m wxkit login --instance sandbox:agent` 扫码登录**你自己的小号**。
+4. **填主人身份**：`profiles/sandbox-agent/config.toml`（第一次启动后生成，也可以先手动从 `config.default.toml` 复制）里 `[agent] owner_ids / owner_names` 填你自己的 wxid 和群昵称；不填也能跑，只是没有"主人"。
+5. **控制台**：构建 Open WebUI 分叉（`~/Documents/ddd/open-webui` 的 `twin` 分支，`scripts/build-webui.sh`），或设 `TWIN_WEBUI_BUILD` 指向构建产物。
+6. **启动**：`scripts/agent.sh start`（桥 8768、控制台 3001、浏览器容器 8771、SearXNG 8772），打开 http://127.0.0.1:3001 。
+
+`firefox_cookies = true` 会读**本机**当前 Firefox 的登录态，不想要就关掉。
+
+把当前这只的成长同步回仓库：`python -m twin persona-export --root profiles/sandbox-agent` 写出 `seed.export.json`（含真实昵称和 wxid，git 忽略），脱敏后覆盖 `seed.json` 再提交；配置同理，把 `config.toml` 的改动脱敏后同步到 `config.default.toml`。
+
 ## 在本机跑起来
 
 在项目目录运行以下命令。

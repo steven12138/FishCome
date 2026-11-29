@@ -56,6 +56,7 @@ SCHEMA: tuple[Section, ...] = (
         Field("takeover_minutes", "float", "其他通道默认接管时长（分钟）", "会话可在接管时钟里单独设置。", min=0, max=1440),
         Field("context_messages", "int", "上下文消息数", "", min=4, max=200),
         Field("exemplars", "int", "检索示例数", "每轮给模型看几段你过去的真实回复", min=0, max=30),
+        Field("self_identity", "str", "agent 自己是谁", "比如 大肥鱼；留空 = 以本人称呼的身份说话。"),
         Field("persona", "text", "人设（persona）", "描述角色口吻，也可以补充账号本人的表达习惯。"),
         Field("web_access", "bool", "允许联网查资料", "微信里有人请它查资料时可以联网。配置了 DeepSeek 密钥时优先用 DeepSeek 搜索。"),
         Field("python_tools", "bool", "启用沙盒 Python", "执行小段计算程序。"),
@@ -65,6 +66,13 @@ SCHEMA: tuple[Section, ...] = (
         Field("draw_daily_limit", "int", "每天最多几张", "每 24 小时最多生成几张；0 = 不限，默认不限。", min=0, max=1000),
         Field("draw_retry_seconds", "float", "防抖等待（秒）", "刚画过/刚失败时，至少等多久再试；默认 10 秒。", min=0, max=600),
         Field("natural_replies", "bool", "聊天中多接一句", "私聊和正在聊的群话题放宽发言门槛。"),
+        Field("humanize", "bool", "去 AI 腔", "写回复时在提示词里带上聊天去 AI 味规则（翻译腔套话、总结升华、造词…）；只提醒，不检查、不改写。"),
+        Field("loop", "select", "回复引擎", "focus：单一主循环（一个人同时看所有聊天）；留空：旧的每聊天一个会话。改完需重启桥。",
+              options=("focus", ""), restart=True),
+        Field("core_loop", "bool", "旧引擎：工具式单回合", "只在回复引擎留空时有用。", restart=True),
+        Field("lookups", "bool", "旧引擎：决定前先查记录", "只在回复引擎留空时有用。"),
+        Field("self_review", "bool", "旧引擎：发前自审", "只在回复引擎留空时有用。"),
+        Field("voice_pass", "bool", "旧引擎：按本人原话改写措辞", "只在回复引擎留空时有用。"),
     )),
     Section("wechat", "微信", (
         Field("source", "select", "微信收件方式", "notifications 读取桌面通知并生成草稿",
@@ -77,6 +85,8 @@ SCHEMA: tuple[Section, ...] = (
         Field("cat_mode_enabled", "bool", "允许聊天开启猫娘模式", "私聊和群聊都可以；对方明确说「变猫娘」之类才生效。"),
         Field("cat_mode_minutes", "float", "猫娘模式时长（分钟）", "到时自动回到平时的说话方式。",
               min=1, max=60),
+        Field("cat_mode_idle_hours", "float", "猫娘模式沉默结束（小时）", "开启后聊天安静这么久就结束；0 = 不按沉默结束。",
+              min=0, max=48),
         Field("owner_pause_seconds", "float", "微信默认接管时长（秒）", "手动接管和本人回复共用时钟。会话可单独设置。", min=0, max=3600),
         Field("focus_hold_minutes", "float", "微信在前台时暂停（分钟）", "", min=0, max=60),
         Field("flood_guard", "bool", "限制群聊发言频率", "每 5 分钟每个聊天最多 8 条（私聊 6+对方条数），防止连续刷屏；关掉后不限制。"),
@@ -84,11 +94,22 @@ SCHEMA: tuple[Section, ...] = (
         Field("backfill", "int", "首次导入历史条数", "", min=0, max=2000, restart=True),
         Field("max_chars", "int", "单条气泡上限（字）", "", min=1, max=150),
         Field("native_vision_reply", "bool", "回复时直接看图", "把本轮图片、可用的表情或视频帧交给当前模型。"),
+        Field("media", "bool", "解码图片/表情/视频帧", "存到 data/media，看图和表情包库都靠它。", restart=True),
+        Field("vision", "bool", "给图片写描述", "用「模型服务」及其备用里能看图的模型描述图片和表情。"),
+        Field("sticker_download", "bool", "从微信 CDN 下载表情", "本地缓存格式解不开时用。"),
+        Field("voice_transcribe", "bool", "语音自动转文字", "点微信自带的「转文字」。"),
     )),
     Section("mind", "查看消息的节奏", (
         Field("presence", "bool", "参考本人平时的活跃时段"),
         Field("glance_seconds", "float", "查看前的基础等待（秒）", min=0, max=600),
         Field("max_defer_hours", "float", "非活跃时段最多推迟（小时）", min=0, max=24),
+        Field("embeddings", "bool", "按意思回想（本地向量）", "回想记忆时除了字面重合也按意思找；关掉只用字面匹配。改完需重启桥。",
+              restart=True),
+        Field("embed_model", "str", "向量模型", "fastembed 支持的模型名，第一次用会下载到 data/models。", restart=True),
+        Field("consolidate_idle_minutes", "float", "空闲整理记忆（分钟）",
+              "安静这么久后，把聊天里对方提的要求整理成对这个人的固定规矩；0 = 不整理。", min=0, max=240),
+        Field("rewrite_on_interrupt", "bool", "被打断时改写后照发",
+              "写回复时对方又发了消息：把新消息一起考虑进去重写一次再发，而不是扔掉草稿。"),
     )),
     Section("groups", "群聊", (
         Field("mode", "select", "群聊模式",
@@ -100,13 +121,16 @@ SCHEMA: tuple[Section, ...] = (
     )),
     Section("llm", "模型", (
         Field("backend", "select", "模型服务", "DeepSeek 用 DEEPSEEK_API_KEY。Codex OAuth 用本机的 ChatGPT 登录。", options=tuple(BACKENDS)),
-        Field("focus_backend", "select", "主循环模型（思考+写回复）",
-              "codex_http：用本机 Codex 的 ChatGPT 登录走订阅（不额外花钱），出错/额度用完自动切回 DeepSeek；deepseek：按量付费 API。改完需重启桥。",
+        Field("focus_backend", "select", "主循环模型（思考+工具）",
+              "codex_http：用本机 Codex 的 ChatGPT 登录走订阅（不额外花钱），出错/额度用完自动切回 DeepSeek；deepseek：按量付费 API。保存后下一次调用就换，不用重启。",
               options=("deepseek", "codex_http")),
-        Field("focus_model", "str", "主循环 Codex 模型", "留空用 gpt-5.6-luna。"),
+        Field("focus_model", "str", "主循环 GPT 模型", "主循环或写回复走 codex_http 时用的模型；留空用 gpt-5.6-luna。"),
+        Field("focus_effort", "select", "GPT 思考强度", "只用于主循环的 GPT 思考。",
+              options=("low", "medium", "high")),
         Field("writer_backend", "select", "写回复（说出口的话）",
-              "deepseek：思考走订阅、说话仍用 DeepSeek（语气更像人）；留空：和主循环同一个模型。改完需重启桥。",
-              options=("", "deepseek")),
+              "deepseek：DeepSeek 写（语气更像人）；codex_http：GPT 订阅写；留空：和主循环同一个模型。保存后立即生效。",
+              options=("", "deepseek", "codex_http")),
+        Field("draw_model", "str", "画图模型（GPT 订阅）", "draw_meme 用的模型；留空用主循环 GPT 模型。"),
         Field("deepseek_model", "str", "DeepSeek 模型", "V4.1 Flash 填 deepseek-flash。"),
         Field("codex_model", "str", "Codex OAuth 模型", "留空用 Codex CLI 默认模型，也可填账号支持的模型 ID。"),
         Field("model", "str", "其他后端模型名", "留空用对应后端默认值。"),
@@ -138,6 +162,11 @@ SCHEMA: tuple[Section, ...] = (
         Field("interval_minutes", "float", "间隔（分钟）", "", min=1, max=10080),
         Field("daily_limit", "int", "每天最多几次", "", min=0, max=100),
         Field("max_steps", "int", "每次最多几步", "", min=1, max=50),
+        Field("browser_ws", "str", "浏览器容器地址", "web_lookup 用的独立 Chromium（ws://…）；留空不能读网页原文。", restart=True),
+        Field("search_url", "str", "本地搜索（SearXNG）地址", "scripts/twin-search.sh 起的元搜索，如 http://127.0.0.1:8772；"
+              "和浏览器里的 Bing 一起查。.env 里有 BOCHA_API_KEY / TAVILY_API_KEY 时也会用。"),
+        Field("firefox_cookies", "bool", "浏览器用我 Firefox 的登录", "把你 Firefox 里的 cookie 借给 agent 的浏览器（知乎、小红书、B 站等直接是登录状态）；Firefox 里的 cookie 变了一分钟内跟上。"),
+        Field("firefox_profile", "str", "Firefox profile", "留空自动选最近在用的那个；也可以填目录或 profiles.ini 里的名字。"),
     )),
 )
 
@@ -272,3 +301,60 @@ def persist(root: Path, values: dict[str, dict[str, Any]]):
         backup = root / f"config.toml.bak-{int(time.time())}"
         backup.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
     path.write_text(tomli_w.dumps(data, multiline_strings=True), encoding="utf-8")
+
+
+def _chain(llm) -> list[str]:
+    """backend:model names an LLM object answers with, primary first (meter and fallback unwrapped)."""
+    from .llm.usage import MeteredLLM
+    while isinstance(llm, MeteredLLM):
+        llm = llm.llm
+    if llm is None:
+        return []
+    names = []
+    for backend in getattr(llm, "backends", None) or [llm]:
+        names += _chain(backend) if getattr(backend, "backends", None) else [str(getattr(backend, "name", backend))]
+    return list(dict.fromkeys(names))
+
+
+def models_overview(cfg: Config, hub=None) -> list[dict]:
+    """Which model does what right now — read from the running objects when the bridge has them,
+    so the panel shows what is actually answering, not only what the config says."""
+    rows: list[dict] = []
+    focus = getattr(hub, "focus", None) if hub is not None else None
+    agent = getattr(hub, "agent", None) if hub is not None else None
+    if focus is not None:
+        mind = _chain(focus.llm)
+        rows.append({"role": "主循环：思考、工具、读网页", "models": mind, "keys": ["llm.focus_backend", "llm.focus_model"]})
+        rows.append({"role": "写回复（说出口的话）", "models": _chain(focus.writer), "keys": ["llm.writer_backend"]})
+        rows.append({"role": "记忆：折叠、日记、人物档案、整理规矩", "models": mind, "keys": ["llm.focus_backend"]})
+    if agent is not None:
+        rows.append({"role": "日常活动、主动找人、空闲探索", "models": _chain(agent.llm),
+                     "keys": ["llm.backend", "llm.model", "llm.fallback"]})
+    try:
+        from .vision import Vision
+        seen = [f"{b}:{m}" if m else b for b, m in Vision(cfg).candidates()]
+    except Exception:
+        seen = []
+    rows.append({"role": "看图写描述", "models": seen if cfg.wechat.vision else [], "note": "" if cfg.wechat.vision else "已关闭",
+                 "keys": ["wechat.vision", "llm.backend", "llm.fallback"]})
+    if cfg.agent.draw_memes:
+        from .llm import codex_http
+        model = cfg.llm.draw_model or cfg.llm.focus_model or cfg.llm.codex_model or "gpt-6-luna"
+        rows.append({"role": "画图", "models": [f"codex_http:{model}" if codex_http.available() else "codex_cli"],
+                     "keys": ["llm.draw_model"]})
+    if cfg.agent.web_access:
+        from .tools.deepseek_search import SEARCH_MODEL
+        engines = [name for name, on in (("bocha", cfg.secret("BOCHA_API_KEY")), ("tavily", cfg.secret("TAVILY_API_KEY")),
+                                          ("searxng/360+搜狗", cfg.exploration.search_url),
+                                          ("浏览器 Bing", cfg.exploration.browser_ws)) if on]
+        backup = [f"deepseek:{SEARCH_MODEL}（只有摘要）"] if cfg.secret("DEEPSEEK_API_KEY") else []
+        rows.append({"role": "联网搜索（结果 + 自动读前两页）", "models": engines + backup,
+                     "note": "" if engines else "只有 DeepSeek 摘要，建议开搜索容器",
+                     "keys": ["agent.web_access", "exploration.search_url", "exploration.browser_ws"]})
+    embedder = getattr(focus, "embedder", None) if focus is not None else None
+    if cfg.mind.embeddings:
+        state = ("已加载" if embedder.ready else (f"没加载：{embedder.failed}" if embedder.failed else "加载中")) \
+            if embedder is not None else "重启桥后生效"
+        rows.append({"role": "记忆向量（本地，按意思回想）", "models": [f"fastembed:{cfg.mind.embed_model}"], "note": state,
+                     "keys": ["mind.embeddings", "mind.embed_model"]})
+    return rows

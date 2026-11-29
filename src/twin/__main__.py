@@ -180,6 +180,16 @@ async def run(args):
         finally:
             store.db.close()
         return
+    if args.command == "persona-export":
+        from .focus import seed
+        try:
+            path = seed.write(store, cfg)
+        finally:
+            store.db.close()
+        data = json.loads(path.read_text())
+        print(f"{path}: {len(data['blocks'])} 个规矩块，{len(data['memories'])} 条自我记忆，"
+              f"{len(data['knowledge'])} 条知识")
+        return
     from .llm.usage import MeteredLLM
     agent = Agent(cfg, store, MeteredLLM(build_llm(cfg), store, kind="agent"))
     if args.command == "style-eval":
@@ -327,6 +337,7 @@ def main():
     parser.add_argument("command", choices=["console", "telegram", "telegram-login", "wechat",
                                             "wechat-check", "wechat-send", "wechat-style", "wechat-keys", "import-wechat-db",
                                             "web", "api", "explore", "remember", "style-eval", "usage",
+                                            "persona-export",
                                             "import-wechat", "import-telegram"])
     parser.add_argument("--root", type=Path, help="directory containing config.toml and .env")
     parser.add_argument("--backend", help="override llm.backend for this run")

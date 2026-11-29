@@ -43,8 +43,9 @@ class Hub:
         agent.store.prune_attention(time.time() - 2 * 3600)
         self._last_owner: dict[Chat, Message] = {}
         from .brain import Brain
-        from .tools import python as python_tool
+        from .tools import python as python_tool, browser as browser_tool
         python_tool.configure(agent.cfg.data_dir)
+        browser_tool.configure(agent.cfg)
         self.brain = Brain(self)
         agent.store.on_media_update = self.brain.media_updated
         self.focus = None
@@ -57,6 +58,10 @@ class Hub:
     def start_heartbeat(self):
         from .interests import Interests
         self.life.start()
+        if self.focus is not None:
+            # Idle-time work (intentions coming due, reflection, memory tidying, the semantic index)
+            # lives in the loop: start it now instead of at the first message after a restart.
+            self.focus.ensure_running()
         self.restore_attention()
 
         def idle():
@@ -66,6 +71,9 @@ class Hub:
 
     def restore_attention(self, only_channel: str | None = None) -> int:
         """Messages that were waiting to be looked at when the process stopped: queue them again."""
+        if self.focus is not None:
+            # The one loop keeps its own queue; the per-chat attention store is not used there.
+            return self.focus.restore(only_channel)
         restored = 0
         already_queued = set(self.mind.queue)
         for message, due in self.agent.store.attention_messages(include_holds=True, include_running=True):
@@ -97,7 +105,7 @@ class Hub:
         if not channel.allows(message.chat_id):
             return
         self._hear(message)
-        if self.agent.cfg.wechat.cat_mode_enabled and (switch := cat_mode.command(
+        if self.focus is None and self.agent.cfg.wechat.cat_mode_enabled and (switch := cat_mode.command(
                 message, owner_ids=self.agent.cfg.agent.owner_ids,
                 owner_names=self.agent.cfg.agent.owner_names)):
             # Remember the contact's request itself, so the mode doesn't lapse when the
@@ -419,7 +427,11 @@ class Hub:
                     "preview": self.is_preview(*key),
                     "owner_paused_until": store.owner_paused_until(key) or None,
                     **self.takeover_clock(key),
-                    "busy": bool(actor and actor.worker and not actor.worker.done()),
+                    # The focus loop works one chat at a time: that chat is busy while its turn runs
+                    # (scripts/twin.sh waits on this before stopping, so a reply isn't cut in half).
+                    "busy": bool(actor and actor.worker and not actor.worker.done())
+                            or bool(self.focus and self.focus.busy
+                                    and self.focus.current in (key, ("focus", "main"))),
                     "active_turn": (actor.active_turn or None) if actor and actor.worker and not actor.worker.done() else None,
                     "previews": [dataclasses.asdict(m) for m in store.preview_history(key, 5)],
                     "pending": pending.get(key),
@@ -447,7 +459,8 @@ class Hub:
             self.gate.release_to_agent(key)
         return preview
 
-    async def deliver(self, target: Message, text: str):
+    async def deliver(self, target: Message, text: str, **freshness):
+        """freshness (fresh=False: send regardless) goes to channels whose send_reply checks for newer lines."""
         channel = self.channels[target.channel]
         if not channel.allows(target.chat_id):
             raise ValueError("reply target no longer allowed")
@@ -458,8 +471,10 @@ class Hub:
                 chat_title=target.chat_title))
             self.output(f"[preview {target.channel}/{target.chat_id}] {text}")
             return
-        send = getattr(channel, "send_reply", channel.send)
-        receipt = await send(target, text)
+        if hasattr(channel, "send_reply"):
+            receipt = await channel.send_reply(target, text, **freshness)
+        else:
+            receipt = await channel.send(target, text)
         self.agent.store.add(receipt)
         self.stream.note("said", target.chat_title or target.chat_id, text, target.key)
 

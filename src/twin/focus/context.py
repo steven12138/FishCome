@@ -213,7 +213,6 @@ class MindContext:
         self.screen_text = head + "\n" + older + ("\n".join(lines) or "（还没有消息）")
         self.state.screen_until = last.ts if last else 0.0
         self.recall_for_screen(history)
-        self.cue_recall(new or history[-6:])
 
     def screen_people(self, history: list[Message]) -> list[str]:
         """Display names of the people on screen."""
@@ -243,26 +242,10 @@ class MindContext:
         except Exception as error:
             log.info("involuntary recall failed: %s", error)
 
-    PAST = re.compile(r"上次|之前|以前|还记得|记得吗|那次|当时|前几天|昨天|上周|你说过|说好的|答应")
-
-    def cue_recall(self, messages: list[Message]):
-        """Someone brings up the past: think back on purpose (like hearing "remember when…")."""
-        if self.memory is None:
-            return
-        texts = [m.render(300) for m in messages if not m.outgoing and self.PAST.search(m.text or "")]
-        if not texts:
-            return
-        found = self.memory.search(" ".join(texts), self.screen_ids(messages), limit=4, scope_key=self.scope_key())
-        found = [x for x in found if not x.endswith("别在这里说出来）")]   # by itself, only what belongs here
-        for line in found:
-            if line not in self.recalled:
-                self.recalled.append(line)
-
     def add_lines(self, messages: list[Message]):
         """New lines on the open screen while thinking."""
         if not messages:
             return
-        self.cue_recall(messages)
         messages = sorted(messages, key=lambda m: m.ts)
         self.state.scratch.append({"role": "user", "content": "[新消息]\n" + "\n".join(render_message(m) for m in messages)})
         self.state.screen_until = max(self.state.screen_until, messages[-1].ts)
@@ -322,7 +305,7 @@ class MindContext:
                 self._remember_fact(name, args, result)
         parts = [p for p in [thought.strip()[:200], "；".join(a for a in actions if a)] if p]
         if parts:
-            text = "；".join(parts)
+            text = "；".join(parts)[:500]      # one session, one short note (tool output can be long)
             private = bool(key) and key != ("focus", "main") and not key[1].endswith("@chatroom")
             self.state.episodes.append(Episode(time.time(), title, text, private))
             if self.memory is not None and key is not None and key != ("focus", "main"):
@@ -346,32 +329,12 @@ class MindContext:
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         return text if len(text) <= n else text[:n] + "…"
 
-    SELF = re.compile(r"我(?:刚|在|正在|今天|明天|昨天|最近|这周|待会|等会|一会)|我(?:要去|去了|吃了|买了|睡|起床|醒|赶|考|写|做完)")
-
-    PROMISE = re.compile(r"(?:晚点|待会|等会|回头|明天|改天|下次|之后|一会)(?:儿)?(?:再)?(?:发|给|告诉|跟|和|帮|问|看|提醒|找|弄|整)|我去(?:问|查|看|找)|记得(?:提醒|叫)我")
-    on_promise = None     # callback(title, text) — set by the loop to note a todo
-
-    def _remember_promises(self, lines: list[str], title: str):
-        for line in lines:
-            if self.PROMISE.search(line) and self.on_promise:
-                self.on_promise(title, f"答应了「{title}」：{line}")
-
-    def _remember_self(self, lines: list[str], title: str):
-        """What I told someone about myself, so I say the same thing elsewhere."""
-        if self.memory is None:
-            return
-        for line in lines:
-            if self.SELF.search(line) and len(line) >= 4:
-                self.memory.remember("self", f"跟「{title}」说过自己：{line}", chat=title, importance=4.5,
-                                     chat_key=self.scope_key())
+    on_promise = None     # kept for callers; promises are the agent's own note_todo now
 
     def _action_note(self, name: str, args: dict, result) -> str:
         error = isinstance(result, dict) and result.get("error")
         if name == "reply":
             lines = result.get("lines") if isinstance(result, dict) else None
-            if lines:
-                self._remember_self(lines, self._title_of_focus())
-                self._remember_promises(lines, self._title_of_focus())
             return f"说了：{' / '.join(lines)}" if lines else f"想说但没发（{self._short(error, 60)}）"
         if name == "wait":
             return ""
@@ -495,11 +458,31 @@ class MindContext:
     def needs_fold(self) -> bool:
         return sum(len(e.text) + 20 for e in self.state.episodes) > self.EPISODE_BUDGET
 
+    def _split(self):
+        """Newest episodes kept as they are, by size (about half the budget, at most 12): the
+        trigger is a size, so the cut must be one too — keeping "the last 12" whatever their length
+        left nothing to fold while the budget stayed exceeded, and every turn reported a failure."""
+        kept, used = [], 0
+        for e in reversed(self.state.episodes):
+            cost = len(e.text) + 20
+            if kept and (used + cost > self.EPISODE_BUDGET // 2 or len(kept) >= 12):
+                break
+            kept.append(e)
+            used += cost
+        kept.reverse()
+        return self.state.episodes[:len(self.state.episodes) - len(kept)], kept
+
     async def fold(self, llm) -> bool:
-        keep = 12
-        old, new = self.state.episodes[:-keep], self.state.episodes[-keep:]
+        old, new = self._split()
         if not old:
             return False
+        # The summary is shown in every chat and has no "private" mark: private-chat episodes stay
+        # out of it. They are already long-term memories (scoped recall), so dropping them from the
+        # rolling view loses nothing and keeps one person's private talk from surfacing elsewhere.
+        old = [e for e in old if not e.private]
+        if not old:
+            self.state.episodes = new
+            return True
         material = [f"{time.strftime('%m-%d %H:%M', time.localtime(e.ts))} 在「{e.chat}」：{e.text}" for e in old]
         prompt = json.dumps({"old_summary": self.state.summary, "material": material}, ensure_ascii=False)
         try:

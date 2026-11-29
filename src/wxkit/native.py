@@ -56,6 +56,7 @@ CHAT_DETAIL = 0xA6A2490
 MESSAGE_VIEW = 0xA6A3230
 MESSAGE_MODEL = 0xA74C938
 TEXT_ROW = 0xA761040
+LATE_ROW_WINDOW = 40                # old rows to look past the cursor for late-synced newer ones
 
 SEND_LABELS = (b"S\0e\0n\0d\0", "发送".encode("utf-16-le"))
 XBUTTON = 0xA8746B0                 # mmui::XButton: text links (Switch Account …)
@@ -547,7 +548,11 @@ class WeChatNative:
         records = mem.read(start, size) if size else b""
         entries = [pointer for pointer, _ in struct.iter_unpack("<QQ", records)]
         selected: list[tuple[int, int]] = []
-        previous = None
+        # Rows are laid out by time, local ids by arrival, and the two can disagree: a new
+        # contact's friend-request greeting (id 2) sits above the "you added X" notice (id 1);
+        # offline messages synced after a relogin do the same. So past the cursor keep looking
+        # a little further instead of stopping (or failing) at the first old row.
+        old_run = 0
         for address in reversed(entries):
             if not address:
                 continue
@@ -561,15 +566,21 @@ class WeChatNative:
             except (SnapshotChanged, OSError):
                 continue
             if after is not None:
-                if previous is not None and local_id > previous:
-                    raise SnapshotChanged("chat rows are not ordered")
-                previous = local_id
                 if local_id <= after:
-                    break
+                    old_run += 1
+                    if old_run >= LATE_ROW_WINDOW:
+                        break
+                    continue
+                old_run = 0
             selected.append((address, local_id))
-            if limit and len(selected) >= limit:
+            if limit and after is None and len(selected) >= limit:
                 break
-        selected.reverse()
+        if after is not None:
+            selected.sort(key=lambda row: row[1])
+            if limit:
+                selected = selected[-limit:]
+        else:
+            selected.reverse()
         messages = []
         for address, local_id in selected:
             timestamp = mem.pointer(address + 0x1C0)

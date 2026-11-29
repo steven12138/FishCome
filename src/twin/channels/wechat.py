@@ -392,8 +392,9 @@ class WeChat:
             raise DeliveryError("微信未返回与发送内容匹配的回执，请核对聊天记录",
                                 code="unconfirmed", sent=sent)
 
-    async def send_reply(self, target: Message, text: str) -> Message:
-        seen_id = int(target.msg_id) if target.msg_id.isdecimal() else None
+    async def send_reply(self, target: Message, text: str, *, fresh: bool = True) -> Message:
+        """fresh: refuse if someone wrote after `target`; False sends regardless (decided already)."""
+        seen_id = int(target.msg_id) if fresh and target.msg_id.isdecimal() else None
         return await self.send(target, text, seen_id=seen_id)
 
     async def send(self, target: Message, text: str, by_agent: bool = True, *, seen_id: int | None = None) -> Message:

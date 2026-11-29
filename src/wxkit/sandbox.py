@@ -86,6 +86,46 @@ class Sandbox:
     def bus(self) -> Path:
         return self.run_dir / "bus"
 
+    # Activatable services the private bus must not start. WeChat asking the portal over this bus
+    # brought up a second xdg-desktop-portal that can't place a bwrap'd, non-flatpak client and
+    # spun one core at 100% for hours; without the portal, Qt falls back to its own dialogs.
+    BUS_HIDDEN = ("org.freedesktop.portal.", "org.freedesktop.impl.portal.")
+
+    def _bus_config(self) -> Path:
+        """A session-bus config like the system's, but activating only from a filtered copy of
+        the standard service dirs (rebuilt each start, so newly installed services show up)."""
+        services = self.run_dir / "dbus-services"
+        services.mkdir(parents=True, exist_ok=True)
+        for old in services.iterdir():
+            old.unlink()
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        dirs = [data_home] + [Path(d) for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d]
+        for base in dirs:
+            src = base / "dbus-1" / "services"
+            if not src.is_dir():
+                continue
+            for f in src.glob("*.service"):
+                target = services / f.name
+                if not f.name.startswith(self.BUS_HIDDEN) and not target.exists():
+                    target.symlink_to(f)
+        config = self.run_dir / "dbus-session.conf"
+        config.write_text(f"""<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <keep_umask/>
+  <listen>unix:path={self.bus}</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>{services}</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+""", encoding="utf-8")
+        return config
+
     def config(self) -> SandboxConfig:
         try:
             raw = json.loads((self.root / "config.json").read_text())
@@ -210,7 +250,7 @@ class Sandbox:
         bus = None
         if config.dbus == "private":
             self.bus.unlink(missing_ok=True)
-            bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile",
+            bus = subprocess.Popen(["dbus-daemon", f"--config-file={self._bus_config()}", "--nofork", "--nopidfile",
                                     f"--address=unix:path={self.bus}"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=False)
             for _ in range(50):

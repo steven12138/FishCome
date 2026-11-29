@@ -31,6 +31,7 @@ MAIBOT="${TWIN_MAIBOT_SRC:-$HOME/Documents/ddd/MaiBot}"
 MAIBOT_WS="${TWIN_MAIBOT_WS:-$HOME/Documents/ddd/maibot-twin}"
 BRAIN_PAT='python[^ ]* -m src\.cli\.tool run -d [^ ]*maibot'
 BROWSER_PAT='podman run --rm --init --name twin-browser |docker run --rm --init --name twin-browser '
+SEARCH_PAT='podman run --rm --init --name twin-search |docker run --rm --init --name twin-search '
 
 case "${TWIN_PROFILE:-main}" in
     agent)
@@ -39,7 +40,7 @@ case "${TWIN_PROFILE:-main}" in
         BRIDGE_PORT=8768; WEBUI_PORT=3001
         BRIDGE_PAT='^[^ ]*python[^ ]* -m twin api --root [^ ]*/profiles/sandbox-agent '
         WEBUI_PAT='^[^ ]*python[^ ]* [^ ]*/open-webui serve --host 127\.0\.0\.1 --port 3001$'
-        PARTS="bridge webui browser" ;;   # MaiBot (brain) is reference code now, not a running part
+        PARTS="bridge webui browser search" ;;   # MaiBot (brain) is reference code now, not a running part
     main)
         PROFILE=main
         DATA="$ROOT/data"
@@ -118,6 +119,14 @@ start_browser() {
     echo "浏览器容器：启动中（pid $!，日志 ${LOGS#"$ROOT"/}/browser.log）"
 }
 
+start_search() {
+    if [ -n "$(pids search "$SEARCH_PAT")" ]; then echo "搜索容器：已在运行"; return; fi
+    TWIN_CONTAINER_ENGINE="${TWIN_CONTAINER_ENGINE:-podman}" \
+        nohup "$ROOT/scripts/twin-search.sh" run >> "$LOGS/search.log" 2>&1 &
+    echo $! > "$RUN/search.pid"
+    echo "搜索容器：启动中（pid $!，SearXNG http://127.0.0.1:8772，日志 ${LOGS#"$ROOT"/}/search.log）"
+}
+
 start_brain() {
     if [ -n "$(pids brain "$BRAIN_PAT")" ]; then echo "MaiBot：已在运行"; return; fi
     if [ ! -x "$MAIBOT/.venv/bin/python" ] || [ ! -d "$MAIBOT_WS" ]; then
@@ -132,8 +141,8 @@ start_brain() {
 stop_one() {   # name pattern label
     list="$(pids "$1" "$2")"
     if [ -z "$list" ]; then echo "$3：没在运行"; rm -f "$RUN/$1.pid"; return; fi
-    if [ "$1" = browser ]; then
-        "${TWIN_CONTAINER_ENGINE:-podman}" stop -t 5 twin-browser >/dev/null 2>&1 || true
+    if [ "$1" = browser ] || [ "$1" = search ]; then
+        "${TWIN_CONTAINER_ENGINE:-podman}" stop -t 5 "twin-$1" >/dev/null 2>&1 || true
     fi
     # shellcheck disable=SC2086
     kill $list 2>/dev/null || true
@@ -170,6 +179,10 @@ status() {
         r="$(pids browser "$BROWSER_PAT" | tr '\n' ' ')"
         if [ -n "$r" ]; then echo "浏览器容器：运行中 pid $r"; else echo "浏览器容器：没在运行"; fi ;;
     esac
+    case " $PARTS " in *" search "*)
+        s="$(pids search "$SEARCH_PAT" | tr '\n' ' ')"
+        if [ -n "$s" ]; then echo "搜索容器：运行中 pid $s"; else echo "搜索容器：没在运行"; fi ;;
+    esac
     case " $PARTS " in *" brain "*)
         m="$(pids brain "$BRAIN_PAT" | tr '\n' ' ')"
         if [ -n "$m" ]; then echo "MaiBot：运行中 pid $m（WebUI http://127.0.0.1:8001）"; else echo "MaiBot：没在运行"; fi ;;
@@ -187,9 +200,10 @@ print("  微信：" + ("已连接" if ch.get("ready") else "没连上（" + str(
 }
 
 WHAT="${2:-all}"            # all | bridge | webui | browser | brain
-case "$WHAT" in all|bridge|webui|browser|brain) ;; *) echo "第二个参数只能是 all、bridge、webui、browser 或 brain" >&2; exit 2 ;; esac
+case "$WHAT" in all|bridge|webui|browser|search|brain) ;; *) echo "第二个参数只能是 all、bridge、webui、browser、search 或 brain" >&2; exit 2 ;; esac
 case "${1:-status}" in
     start)   has browser && start_browser
+             has search && start_search
              has brain && start_brain
              has bridge && start_bridge
              has webui && { sleep 1; start_webui; }
@@ -200,6 +214,7 @@ case "${1:-status}" in
              fi
              has webui && stop_one webui "$WEBUI_PAT" "控制台"
              has browser && stop_one browser "$BROWSER_PAT" "浏览器容器"
+             has search && stop_one search "$SEARCH_PAT" "搜索容器"
              has brain && stop_one brain "$BRAIN_PAT" "MaiBot"
              true ;;
     restart) "$0" stop "$WHAT"; "$0" start "$WHAT" ;;

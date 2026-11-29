@@ -36,7 +36,10 @@ class MeteredLLM:
         return text
 
     async def complete_with_images(self, system: str, prompt: str, images: list) -> str:
-        text = await self.llm.complete_with_images(system, prompt, images)
+        # The wrapper always has this method, so callers' hasattr() checks can't tell whether the
+        # backend underneath sees pictures (CLI backends don't): fall back to text here.
+        see = getattr(self.llm, "complete_with_images", None)
+        text = await (see(system, prompt, images) if see else self.llm.complete(system, prompt))
         self._record()
         return text
 

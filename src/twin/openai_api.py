@@ -228,6 +228,9 @@ class Bridge:
         self.app.post("/api/takeover")(self.api_takeover)
         self.app.post("/api/takeover/clock")(self.api_takeover_clock)
         self.app.post("/api/cat_mode")(self.api_cat_mode)
+        self.app.get("/api/memory_blocks")(self.api_memory_blocks)
+        self.app.post("/api/memory_blocks")(self.api_memory_blocks_set)
+        self.app.post("/api/memory_tidy")(self.api_memory_tidy)
         self.app.post("/api/send_mode")(self.api_send_mode)
         self.app.post("/api/resume")(self.api_resume)
         self.app.post("/api/reply")(self.api_reply)
@@ -410,6 +413,87 @@ class Bridge:
                     "until": now + self.cfg.wechat.cat_mode_minutes * 60 if enabled else None}
         return await self._control(request, act)
 
+    def _focus_memory(self):
+        focus = getattr(self.hub, "focus", None)
+        if focus is None:
+            raise ValueError("记忆块只在 focus 主循环里有")
+        return focus.memory
+
+    async def api_memory_blocks(self):
+        """Standing rules per person / group, and my own: what the agent carries into every chat."""
+        try:
+            memory = self._focus_memory()
+        except ValueError as error:
+            return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+        names = {}
+        for row in memory.blocks():
+            scope = row["scope"]
+            if scope.startswith("person:"):
+                person = scope.split(":", 1)[1]
+                found = self.store.db.execute(
+                    "SELECT json_extract(payload,'$.sender_name') FROM messages WHERE json_extract(payload,'$.sender_id')=? "
+                    "ORDER BY ts DESC LIMIT 1", (person,)).fetchone()
+                names[scope] = (found[0] if found and found[0] else person)
+            elif scope.startswith("chat:"):
+                channel, _, chat = scope.split(":", 1)[1].partition("|")
+                last = self.store.recent((channel, chat), 1)
+                names[scope] = (last[-1].chat_title if last else "") or chat
+            else:
+                names[scope] = "我自己"
+        focus = self.hub.focus
+        consolidated = []
+        for chat, through in self.store.db.execute("SELECT chat, through FROM focus_consolidated ORDER BY through DESC"):
+            channel, _, cid = chat.partition("|")
+            last = self.store.recent((channel, cid), 1)
+            consolidated.append({"chat": chat, "name": (last[-1].chat_title if last else "") or cid, "through": through})
+        embedder = focus.embedder
+        vectors = dict(self.store.db.execute("SELECT kind, count(*) FROM focus_vectors GROUP BY kind").fetchall()) \
+            if embedder is not None else {}
+        return {"ok": True, "blocks": [{**row, "name": names.get(row["scope"], row["scope"])}
+                                       for row in memory.blocks()],
+                "consolidated": consolidated, "tidy_minutes": self.cfg.mind.consolidate_idle_minutes,
+                "tidying": bool(memory._consolidating), "last_tidy": memory.last_consolidation or None,
+                "embeddings": {"enabled": embedder is not None, "model": self.cfg.mind.embed_model,
+                               "ready": bool(embedder and embedder.ready), "failed": embedder.failed if embedder else "",
+                               "vectors": vectors}}
+
+    async def api_memory_tidy(self, request: Request):
+        """Run the idle-time pass now (owner's button), on chats with something new since last time."""
+        async def act(body):
+            focus = self.hub.focus
+            if focus is None:
+                raise ValueError("记忆块只在 focus 主循环里有")
+            if focus.memory._consolidating:
+                return {"started": False, "note": "正在整理"}
+            focus.memory.last_consolidation = 0.0
+            now = time.time()
+            chats = [(c, i) for c, i in self.store.db.execute(
+                "SELECT channel, chat FROM messages WHERE ts > ? GROUP BY channel, chat ORDER BY max(ts) DESC LIMIT 40",
+                (now - 2 * 86400,)).fetchall()
+                if c not in self.store.SYNTHETIC and focus.tools._allowed((c, i))]
+            focus.memory.maybe_consolidate(chats, float("inf"), max(0.01, self.cfg.mind.consolidate_idle_minutes or 1),
+                                           owner_ids=self.cfg.agent.owner_ids)
+            if focus.embedder is not None:
+                focus.memory._spawn(focus.memory.sync_vectors())
+            return {"started": bool(focus.memory._consolidating)}
+        return await self._control(request, act)
+
+    async def api_memory_blocks_set(self, request: Request):
+        """{scope, label?, items: [...]} replaces a block (owner edit: the idle pass keeps these)."""
+        async def act(body):
+            memory = self._focus_memory()
+            scope = str(body.get("scope") or "").strip()
+            if not (scope == "self" or scope.startswith(("person:", "chat:"))):
+                raise ValueError("scope 只能是 self、person:<id> 或 chat:<channel>|<chat>")
+            label = str(body.get("label") or ("persona" if scope == "self" else "rules"))
+            items = body.get("items")
+            if not isinstance(items, list):
+                raise ValueError("items 必须是列表")
+            memory.set_block(scope, items, label, by="owner")
+            self.hub.focus._people_key = None
+            return {"items": memory.block(scope, label)}
+        return await self._control(request, act)
+
     async def api_resume(self, request: Request):
         async def act(body):
             self.hub.resume(self._key(body))
@@ -546,12 +630,13 @@ class Bridge:
         return await self._control(request, act)
 
     async def api_settings(self):
-        return settings.describe(self.cfg)
+        return {**settings.describe(self.cfg), "models": settings.models_overview(self.cfg, self.hub)}
 
     async def api_save_settings(self, request: Request):
         async def act(body):
             result = self.update_settings(body.get("settings", body))
-            return {"changed": result.changed, "restart": result.restart, **settings.describe(self.cfg)}
+            return {"changed": result.changed, "restart": result.restart, **settings.describe(self.cfg),
+                    "models": settings.models_overview(self.cfg, self.hub)}
         return await self._control(request, act)
 
     def update_settings(self, updates: dict) -> settings.Applied:
@@ -564,6 +649,9 @@ class Bridge:
         result = settings.apply(self.cfg, updates)
         if any(name.startswith("llm.") for name in result.changed):
             self.hub.agent.llm = llm
+            focus = getattr(self.hub, "focus", None)
+            if focus is not None:
+                focus.reload_models()      # thinking / writing switch on the next call
         if self.hub.gate:
             self.hub.gate.hold_seconds = self.cfg.wechat.confirm_seconds
             for key in self.hub.gate.pending:
@@ -599,11 +687,14 @@ class Bridge:
             channels.append({"name": name, **info})
         llm = self.cfg.llm
         gate = self.hub.gate
+        focus = self.hub.focus
         return {
             "dry_run": self.cfg.agent.dry_run,
             "preview_only": self.preview_only(),
             "owner_name": self.cfg.agent.owner_name,
             "llm": {"backend": llm.backend, "model": llm.selected_model, "effort": llm.selected_effort},
+            **({"focus_models": {"planner": focus.llm.name, "writer": focus.writer.name,
+                                 "planner_effort": llm.focus_effort}} if focus else {}),
             "takeover_minutes": self.cfg.agent.takeover_minutes,
             "confirm_seconds": gate.hold_seconds if gate else 0,
             "groups": {"mode": self.cfg.groups.mode, "threshold": self.cfg.groups.threshold},

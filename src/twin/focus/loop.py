@@ -7,7 +7,9 @@ What a person does when the phone buzzes, step by step:
 3. read & decide — the one context (identity, people, facts, what happened, this chat's
    screen, this session's scratch, now): one planner call; more only when it uses a tool.
 4. say — the replyer writes it in the owner's voice: one call per reply.
-5. glance before sending — newer messages in that chat hold the draft back (a rule check).
+5. glance before sending — lines arriving mid-thought queue instead of cutting in. Before a reply
+   goes out the writer looks at them next to the draft once and decides: send, adjust, or drop it
+   (someone already answered). Then it goes; what's left in the queue is the next turn's batch.
 6. switch / put the phone down — leaving a chat condenses its scratch into an episode note
    and facts; the day's episodes fold into a five-part summary when they grow.
 
@@ -39,12 +41,11 @@ MAX_ROUNDS = 8
 MAIN = ("focus", "main")
 SCRATCH_BUDGET = 14000      # this session's thinking/tool results; over it, condense and redraw
 PEOPLE_BUDGET = 1500        # people module
-CHAT_TOOLS = {"chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
-              "pip_install", "python_reset", "draw_meme", "send_meme", "send_image", "note_todo", "done_todo", "postpone_todo",
-              "cancel_todo", "note_knowledge", "tell_owner", "recall", "discover_tools"}
+CHAT_TOOLS = {"browse", "chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
+              "pip_install", "python_reset", "draw_meme", "send_meme", "save_meme", "send_image", "note_todo", "done_todo", "postpone_todo",
+              "cancel_todo", "note_knowledge", "edit_memory", "remember", "feel", "cat_mode", "tell_owner", "recall",
+              "discover_tools"}
 # A direct question need not end with "?": Chinese asks with 吗/呢/怎么/为什么… and often omits punctuation.
-ASK = re.compile(r"[?？]|吗|呢|怎么|什么|为什么|为啥|如何|是不是|有没有|能不能|会不会|要不要|多少|几点|"
-                 r"哪个|哪里|哪儿|谁|什么时候|干嘛|啥")
 
 
 def _flash(cfg, fallback):
@@ -56,7 +57,8 @@ def _flash(cfg, fallback):
     if getattr(cfg.llm, "focus_backend", "deepseek") == "codex_http":
         from ..llm import codex_http
         if codex_http.available():
-            codex = _backend(cfg, "codex_http", cfg.llm.focus_model or cfg.llm.model or "gpt-5.6-luna", "low")
+            codex = _backend(cfg, "codex_http", cfg.llm.focus_model or cfg.llm.model or "gpt-5.6-luna",
+                             cfg.llm.focus_effort)
             if deepseek is None:
                 return codex
             from ..llm.fallback import FallbackLLM
@@ -67,13 +69,25 @@ def _flash(cfg, fallback):
 
 def _writer(cfg, mind):
     """What writes the words that go out. "deepseek" keeps the voice on deepseek-flash even
-    when thinking runs on the subscription; "" (or no key) = the same model as thinking."""
-    if getattr(cfg.llm, "writer_backend", "") == "deepseek" and cfg.secret("DEEPSEEK_API_KEY"):
+    when thinking runs on the subscription; "codex_http" writes on the subscription even when
+    thinking runs on DeepSeek; "" (or no key / no login) = the same model as thinking."""
+    choice = getattr(cfg.llm, "writer_backend", "")
+    if choice == "codex_http":
+        from ..llm import codex_http, _backend
+        if codex_http.available():
+            codex = _backend(cfg, "codex_http", cfg.llm.focus_model or cfg.llm.model or "gpt-5.6-luna", "low")
+            from ..llm.fallback import FallbackLLM
+            inner = getattr(mind, "llm", mind)
+            backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != codex.name]
+            return FallbackLLM([codex, *backends]) if backends else codex
+        log.warning("writer_backend=codex_http but Codex is not logged in; writing with the main loop's model")
+    if choice == "deepseek" and cfg.secret("DEEPSEEK_API_KEY"):
         from ..llm import _backend
         deepseek = _backend(cfg, "deepseek", cfg.llm.deepseek_model or "deepseek-flash", "none")
         from ..llm.fallback import FallbackLLM
         inner = getattr(mind, "llm", mind)          # unwrap the meter
-        return FallbackLLM([deepseek, inner]) if inner is not None else deepseek
+        backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != deepseek.name]
+        return FallbackLLM([deepseek, *backends]) if backends else deepseek
     return getattr(mind, "llm", mind)
 
 
@@ -82,17 +96,32 @@ class FocusLoop:
         self.hub = hub
         self.cfg = hub.agent.cfg
         self.store = hub.agent.store
-        self.llm = _flash(self.cfg, hub.agent.llm)
         from ..llm.usage import MeteredLLM
-        if not isinstance(self.llm, MeteredLLM):
-            self.llm = MeteredLLM(self.llm, self.store, kind="focus")
+        self.llm = MeteredLLM(None, self.store, kind="focus")
         # The mouth can be a different model from the mind: [llm] writer_backend.
-        self.writer = MeteredLLM(_writer(self.cfg, self.llm), self.store, kind="writer")
+        self.writer = MeteredLLM(None, self.store, kind="writer")
+        self.reload_models()
         self.ids = ChatIds(self.store)
         self.mind = MindContext(self.store, self.ids)
         from .memory import Memory
-        self.memory = Memory(self.store, self.llm, bonds={i: 1.0 for i in self.cfg.agent.owner_ids})
+        self.embedder = None
+        if self.cfg.mind.embeddings:
+            from .embed import Embedder
+            self.embedder = Embedder(self.store, self.cfg.mind.embed_model, self.cfg.data_dir / "models")
+        self.last_vector_sync = 0.0
+        self.tidied_for = 0.0
+        self.memory = Memory(self.store, self.llm, bonds={i: 1.0 for i in self.cfg.agent.owner_ids},
+                             embedder=self.embedder)
         self.mind.memory = self.memory
+        from .emoji import Shelf
+        self.shelf = Shelf(self.store, self.cfg.data_dir / "media", self.embedder)
+        self.shelf_stocked = 0.0
+        try:
+            self.shelf.stock()              # what's already in the chats, before the first turn
+        except Exception as error:
+            log.warning("meme shelf: initial stocking failed: %s", error)
+        self.memory.me =" / ".join(dict.fromkeys(
+            n for n in (self.cfg.agent.self_identity.strip(), self.cfg.agent.owner_name.strip()) if n))
         self._people_key: tuple | None = None
         self._people_text = ""
         self.stream = getattr(hub, "stream", None)
@@ -107,6 +136,11 @@ class FocusLoop:
                 log.info("focus memory seeded with %d items", seeded)
         except Exception as error:   # seeding is a convenience, never a reason not to start
             log.warning("focus memory seed failed: %s", error)
+        try:
+            from . import seed
+            seed.apply(self.store, self.cfg.root / seed.SEED_FILE)     # the self that ships with the profile
+        except Exception as error:
+            log.warning("persona seed not applied: %s", error)
         self.last_activity = time.time()
         self.tools = Toolbox(self)
         self.debouncers: dict[tuple, Debouncer] = {}
@@ -129,8 +163,11 @@ class FocusLoop:
         self.stale_drops: dict[tuple, int] = {}
         self.leisure_log: list[float] = []
         self.leisure_turn = False
-        self.sticker_sent: dict[str, float] = {}   # collected sticker path -> when I last sent it
         self.looked_up = False
+        self.browse_steps = 0                   # browse calls this turn: each one earns a planner round
+        self.read_pages: dict[tuple, dict] = {}
+        self.research_followup: tuple | None = None
+        self.research_nudged = False
         self.attending: tuple | None = None     # chat kept open after replying, waiting for an answer
         self.attending_until = 0.0
         self.last_urge = time.time()
@@ -180,6 +217,35 @@ class FocusLoop:
         if self.wait_until is not None and direct:
             self.finish_wait("有人找我")
         self.wake.set()
+
+    def restore(self, only_channel: str | None = None, window: float = 30 * 60) -> int:
+        """After a restart the queue (pending + debouncers) is gone while the channel cursor has
+        moved on: put back what people said in the last half hour that nobody answered yet."""
+        now = time.time()
+        restored = 0
+        rows = self.store.db.execute(
+            "SELECT channel, chat FROM messages WHERE ts > ? GROUP BY channel, chat", (now - window,)).fetchall()
+        for channel, chat in rows:
+            key = (channel, chat)
+            if ((only_channel and channel != only_channel) or channel in self.store.SYNTHETIC
+                    or not self.tools._allowed(key) or self.store.muted(key)):
+                continue
+            recent = [m for m in self.store.recent(key, 40) if m.kind not in ("system", "notification")]
+            last_out = max((i for i, m in enumerate(recent) if m.outgoing), default=-1)
+            # Seen already: a turn opened this chat after it (silence and preview replies included).
+            looked = self.store.db.execute(
+                "SELECT max(ts) FROM traces WHERE channel='focus' AND stage='turn_start' "
+                "AND json_extract(payload,'$.chat[0]')=? AND json_extract(payload,'$.chat[1]')=?",
+                key).fetchone()[0] or 0.0
+            for m in recent[last_out + 1:]:
+                ident = (m.channel, m.chat_id, m.msg_id)
+                if m.ts > max(now - window, looked) and ident not in self.known:
+                    self.offer(m)
+                    restored += 1
+        if restored:
+            log.info("focus: %d unanswered message(s) back in the queue after restart", restored)
+            self.event("restored", {"messages": restored})
+        return restored
 
     def internal(self, text: str, key: tuple | None):
         """Life, initiative or the owner's console asking for a look at a chat (None: no chat, just thinking)."""
@@ -287,7 +353,8 @@ class FocusLoop:
                       + ("\n".join(cues) + "\n" if cues else "")
                       + "看什么、看不看都由你，像人闲下来随手刷一刷：查一两次就够，别为了看而看。"
                         "看到的会记住；真学会了什么就 note_knowledge（source 写自己看的）；"
-                        "觉得某个人会感兴趣也可以顺手发给他（reply 写 chat 编号），没有就不发。", None)
+                        "觉得某个人会感兴趣也可以顺手发给他（reply 写 chat 编号），没有就不发。"
+                        "刷到离谱的东西（AI 编的题解、自相矛盾的文章、标题党）可以截一句吐槽给会感兴趣的人。", None)
         self.event("leisure", {"activity": activity.kind})
         return True
 
@@ -346,6 +413,36 @@ class FocusLoop:
             self.event("intention_due", {"id": intention["id"], "chat": list(key),
                                          "text": intention["text"]})
 
+    def tidy_memory(self, now: float):
+        """Sleep-time work in the one loop (Letta's sleep-time agent, folded in): when it's quiet,
+        turn what people asked of me into standing rules, and keep the semantic index current."""
+        idle = now - self.last_activity
+        if idle >= self.cfg.mind.consolidate_idle_minutes * 60:
+            self.tidied_for = self.last_activity      # this quiet stretch has had its wake-up
+        if self.busy or any(self.pending.values()):
+            return
+        chats = []
+        try:
+            for channel, chat in self.store.db.execute(
+                    "SELECT channel, chat FROM messages WHERE ts > ? GROUP BY channel, chat "
+                    "ORDER BY max(ts) DESC LIMIT 40", (now - 2 * 86400,)).fetchall():
+                if channel not in self.store.SYNTHETIC and self.tools._allowed((channel, chat)):
+                    chats.append((channel, chat))
+        except Exception as error:
+            log.info("memory tidy skipped: %s", error)
+            return
+        self.memory.maybe_consolidate(chats, idle, self.cfg.mind.consolidate_idle_minutes,
+                                      owner_ids=self.cfg.agent.owner_ids)
+        if self.embedder is not None and idle > 60 and now - self.last_vector_sync > 300:
+            self.last_vector_sync = now
+            self.memory._spawn(self.memory.sync_vectors())
+
+    def stock_shelf(self, now: float):
+        """Stickers people sent since last time go into my stash (and its meaning index)."""
+        if now - self.shelf_stocked > 60:
+            self.shelf_stocked = now
+            self.memory._spawn(self.shelf.refresh())
+
     def maybe_urge(self, now: float):
         """Idle and awake for long: the wish to talk to someone builds up (needs that grow with
         silence and drop after talking — dsh-companion-heartbeat). Rarely, it acts on it."""
@@ -387,28 +484,40 @@ class FocusLoop:
         life = getattr(self.hub, "life", None)
         if life and getattr(life, "chatting_with", ""):
             times.append(time.time() + 60)      # notice when the conversation has gone quiet
+        minutes = self.cfg.mind.consolidate_idle_minutes
+        if minutes > 0 and self.tidied_for != self.last_activity:
+            # Wake once the quiet stretch is long enough (never in the past: no busy re-check).
+            times.append(max(time.time() + 5, self.last_activity + minutes * 60 + 1))
         return min(times) if times else None
 
     async def run(self):
+        if self.embedder is not None and not self.last_vector_sync:
+            self.last_vector_sync = time.time()
+            self.memory._spawn(self.memory.sync_vectors())     # loads the model in a worker thread
         while not self.closed:
             now = time.time()
             if self.wait_until is not None and now >= self.wait_until:
                 self.finish_wait("等待到期")
             due = self.due_chats(now)
             if not due:
+                asleep = self.asleep()
                 self.check_intentions(now)
-                if self.internal_due:
+                # Asleep, due_chats() stays empty even with internal notes queued: going round again
+                # without awaiting would spin and freeze the whole bridge. Let them wait for waking.
+                if self.internal_due and not asleep:
                     continue
                 life = getattr(self.hub, "life", None)
                 if life is not None and hasattr(life, "quiet"):
                     life.quiet()
                 self.memory.maybe_reflect(self.mind.state.episodes, now - self.last_activity)
+                self.tidy_memory(now)
+                self.stock_shelf(now)
                 self.maybe_urge(now)
                 self.maybe_todos(now)
-                if self.internal_due:
+                if self.internal_due and not asleep:
                     continue
                 deadline = self.next_deadline()
-                if self.asleep() and any(self.pending.values()):
+                if asleep and (any(self.pending.values()) or self.internal_due):
                     deadline = time.time() + 60       # check again whether it woke up
                 self.wake.clear()
                 try:
@@ -433,10 +542,6 @@ class FocusLoop:
             self.event("open", {"chat": list(key), "title": "（没开聊天）" if key == MAIN else self.tools._title(key),
                                 "messages": len(batch),
                                 "switched": switched, "waiting": [self.tools._title(k) for k in due[1:]]})
-            self.memory.feel([m.text for m in batch if m.text])
-            for m in batch:
-                if m.text and m.sender_id:
-                    self.memory.warmth_update(m.sender_id if m.is_group else m.chat_id, m.text)
             try:
                 await self.turn(key, batch)
             except asyncio.CancelledError:
@@ -452,6 +557,7 @@ class FocusLoop:
                 speakers = list({m.sender_id: m.sender_name for m in self.store.recent(key, 40)
                                  if not m.outgoing and m.sender_id}.items())
                 self.memory.refresh_profiles(key, speakers)
+            self.stock_shelf(time.time())
             self.mind.save()
 
     # -- 3. read & decide --------------------------------------------------------------------
@@ -464,13 +570,35 @@ class FocusLoop:
             identity = (f"你就是{identity_name}，用{name}的微信在聊天；你不是助手，也不是代谁回复，"
                         f"你就是你自己，不是每个聊天各一个的机器人。")
             identity_rule = (f"- 被认真问“是不是本人/是不是 AI/是不是 agent 在回”，就说你是{identity_name}"
-                             f"（DeepSeek 的模型），用{name}的号在聊天；别说是代回复。朋友玩梗就自然接。")
+                             f"（{self.model_family()} 的模型），用{name}的号在聊天；别说是代回复。朋友玩梗就自然接。")
         else:
             identity = (f"你就是{name}本人，在用自己的微信同时和很多人聊天；你不是助手，"
                         f"也不是每个聊天各一个的机器人，而是同一个人。")
             identity_rule = "- 被认真问“是不是本人/是不是 AI/是不是 agent 在回”，如实说是代回复；朋友玩梗就自然接。"
         return prompts.PLANNER.format(name=name, persona=persona, identity=identity,
                                       identity_rule=identity_rule) + "\n\n" + CAPABILITY_NOTE
+
+    def reload_models(self):
+        """(Re)build thinking and writing from cfg.llm and swap them into the existing meters, so
+        memory, tools and the replyer — which hold the meter objects — switch on the next call.
+        The console's model switch calls this; no restart."""
+        from ..llm.usage import MeteredLLM
+        mind = _flash(self.cfg, self.hub.agent.llm)
+        while isinstance(mind, MeteredLLM):         # fell back to the agent's own (metered) model
+            mind = mind.llm
+        self.llm.llm, self.llm.name = mind, getattr(mind, "name", "llm")
+        writer = _writer(self.cfg, self.llm)
+        self.writer.llm, self.writer.name = writer, getattr(writer, "name", "llm")
+        log.info("focus models: thinking=%s writing=%s", self.llm.name, self.writer.name)
+
+    def model_family(self) -> str:
+        """Who actually thinks, for an honest answer to "are you an AI": GPT on the subscription,
+        DeepSeek otherwise (the words may be written by DeepSeek either way)."""
+        name = str(getattr(getattr(self.llm, "llm", self.llm), "name", "") or "")
+        if name.startswith("codex"):
+            writer = str(getattr(getattr(self.writer, "llm", self.writer), "name", "") or "")
+            return "GPT 和 DeepSeek" if writer.startswith("deepseek") else "GPT"
+        return "DeepSeek" if not name or name.startswith("deepseek") else name.split(":")[0]
 
     def people(self, key) -> str:
         """Who is in front of me, fixed while this chat stays open.
@@ -522,6 +650,12 @@ class FocusLoop:
             parts.append(f"对这个聊天的印象：{memory[:500]}")
         if not key[1].endswith("@chatroom") and (profile := self.memory.profile(key[1])):
             parts.append(f"小档案 {profile}")
+        speakers = list({m.sender_id: m.sender_name for m in self.store.recent(key, 30)
+                         if not m.outgoing and m.sender_id}.items())[:6]
+        if agreed := self.memory.rules_for(key, speakers):
+            # Before the profiles of group members: these are commitments, not background.
+            parts.insert(1 if parts and parts[0].startswith("【主人】") else 0,
+                         "和这里的人定下的规矩（照做；改了就用 edit_memory 更新）：" + "；".join(agreed))
         if key[1].endswith("@chatroom"):
             seen = set()
             for m in reversed(self.store.recent(key, 30)):
@@ -562,32 +696,20 @@ class FocusLoop:
                 understanding = f"；你理解到：{item['understanding']}" if item.get("understanding") else ""
                 source = f"；来源：{item['source']}" if item.get("source") else ""
                 rows.append(f"- {item['topic']}（{item['familiarity']}）{understanding}{source}")
-            lines.append("你个人对这些话题的了解（不是模型知识；没记录就是没学过）：\n" + "\n".join(rows))
-        if self.cfg.agent.draw_memes:
-            memes = self.memory.memes(8)
-            if memes:
-                rows = []
-                for item in memes:
-                    mood = f"[{item['mood']}] " if item["mood"] else ""
-                    used = "没用过" if not item["uses"] else f"用过{item['uses']}次"
-                    rows.append(f"- #{item['id']} {mood}{item['concept'][:90]}（{used}）")
-                lines.append("你画过的表情包（可复用；send_meme(id=…) 不重画，偶尔发一张，别连续刷）：\n"
-                             + "\n".join(rows))
+            lines.append("以前聊过或查到的相关资料：\n" + "\n".join(rows))
+        if key[0] == "wechat" and "send_meme" in self.tools.allowed():
             try:
-                from . import emoji
-                collected = emoji.library(self.store, self.cfg.data_dir / "media", 6)
-            except Exception:
-                collected = []
-            if collected:
-                lines.append("你收藏的别人发过的表情（send_meme(query=画面/心情) 能翻出来发）：\n"
-                             + "\n".join(f"- {d[:50]}" for _, d in collected))
-            from ..tools import draw as draw_tool
-            for message in reversed([m for m in self.store.recent(key, 6) if not m.outgoing]):
-                concept = draw_tool.requested_picture(message.text or "")
-                if concept is not None:
-                    lines.append(f"对方明确要图（{message.render(60)}）；想画就直接 draw_meme，"
-                                 "concept 写具体画面、why 写接什么梗；不要只回“看心情”。")
-                    break
+                handy = self.shelf.search(cue, 8) if cue.strip() else []
+                total = self.shelf.count()
+            except Exception as error:
+                log.info("meme shelf skipped: %s", error)
+                handy, total = [], 0
+            if handy:
+                lines.append(f"手边贴这个话题的表情包（库里共 {total} 张；send_meme(id=…) 直接发）：\n"
+                             + "\n".join("- " + self.shelf.line(m) for m in handy))
+            elif total:
+                lines.append(f"你的表情包库有 {total} 张，眼下没有特别贴的；"
+                             "想发就 send_meme(query=画面/情绪) 找，或者 draw_meme 画一张")
         banners = []
         for other, msgs in self.pending.items():
             if other != key and msgs:
@@ -596,6 +718,9 @@ class FocusLoop:
                                f"{last.render(40)}" + (f" 等{len(msgs)}条" if len(msgs) > 1 else ""))
         if banners:
             lines.append("手机上弹出来的别的聊天：\n" + "\n".join(banners[-6:]))
+        if queued := self.pending.get(key):
+            lines.append(f"这个聊天里你想事情的时候又来了 {len(queued)} 条，还没点开看；"
+                         "手上这件做完（发言前会先扫一眼）再看，不用为它停下")
         if self.stream:
             person = key[1] if key != MAIN and not key[1].endswith("@chatroom") else ""
             intents = self.stream.relevant(
@@ -620,6 +745,15 @@ class FocusLoop:
         lines.append(capacity)
         lines.append("现在没有打开聊天；要说话就在 reply 里写 chat 编号" if key == MAIN
                      else f"当前打开的聊天编号：{self.ids.of(key)}")
+        if key != MAIN and self.cfg.wechat.flood_guard and (pace := self.pace(key)):
+            lines.append(pace)
+        if key != MAIN and key[0] == "wechat" and self.cfg.wechat.cat_mode_enabled:
+            if self.cat_mode(key):
+                override = self.store.cat_override(key)
+                minutes = self.cfg.wechat.cat_mode_minutes
+                left = f"，还剩约 {max(0, round(minutes - (time.time() - override[1]) / 60))} 分钟" \
+                    if override and minutes and minutes > 0 else ""
+                lines.append(f"这个聊天现在开着猫娘模式{left}（对方不想玩了就 cat_mode(on=false)）")
         if key != MAIN and self.store.muted(key):
             lines.append("（主人接管了这个聊天，不要发言）")
         lines.append(prompts.TURN)
@@ -703,6 +837,10 @@ class FocusLoop:
         self.failures = {}
         self.stale_drops = {}       # chat -> drafts dropped this turn because they kept talking
         self.looked_up = False      # this turn's facts came from a web search / page read
+        self.read_pages.clear()
+        self.browse_steps = 0
+        self.research_followup = None
+        self.research_nudged = False
         images = self._native_images(key, batch or [])
         image_parts = await self._image_parts(images) if images else []
         if key == MAIN:
@@ -716,12 +854,13 @@ class FocusLoop:
             if self.mind.needs_fold():
                 ok = await self.mind.fold(self.llm)
                 self.event("fold", {"ok": ok})
-            for round_no in range(MAX_ROUNDS):
-                if round_no and self.pending.get(key) and self.debouncers[key].due(time.time()):
-                    # They kept talking while I was busy: it joins this request, no interruption.
-                    self.mind.add_lines(self.take(key))
-                    self.mind.add_note(prompts.REPLAN)
-                    self.event("joined", {"chat": list(key)})
+            for round_no in range(MAX_ROUNDS + 12):
+                # Browsing is many small steps: each browse call earns one more round (up to +12).
+                if round_no >= MAX_ROUNDS + min(12, self.browse_steps):
+                    break
+                # Lines that come in mid-thought queue in `pending` (the tail shows how many): the
+                # thought finishes on what it started from, the reply gets one glance at them before
+                # it goes out, and whatever is left becomes the next turn's batch, in order.
                 tail = self.tail(key)
                 self.mind._repair_scratch()
                 request = self.mind.wire(self.system(), self.people(key), tail, image_parts=image_parts)
@@ -756,6 +895,9 @@ class FocusLoop:
                 self.event("thought", {"round": round_no, "chat": list(key), "content": (message.get("content") or "")[:800],
                                        "calls": [c["function"]["name"] for c in calls]})
                 if not calls:
+                    if note := self.research_reminder():
+                        self.mind.add_note(note)
+                        continue
                     break
                 paused = False
                 for call in calls:
@@ -768,6 +910,7 @@ class FocusLoop:
                 if paused:
                     break
         finally:
+            await self.tools.close_browser()         # the page closes; cookies stay in the shared context
             self.busy = False
             self.current = None
             self.loaded_tools = []                   # back to the default set when the round ends
@@ -786,7 +929,10 @@ class FocusLoop:
         pause = False
         started = time.time()
         signature = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
-        if self.failures.get(signature, 0) >= 2:
+        # A tool that crashes inside crashes whatever the wording of its arguments: count those by
+        # tool, or the model retries `reply` with new analysis text until MAX_ROUNDS.
+        broken = (name, "__internal__")
+        if self.failures.get(signature, 0) >= 2 or self.failures.get(broken, 0) >= 2:
             result, pause = {"error": f"{name} 刚才连着失败了，现在先别再试了；这轮先结束，或者换个办法"}, True
             self.mind.add_result(call["id"], result)
             self.event("tool", {"tool": name, "args": {k: str(v)[:300] for k, v in args.items()},
@@ -796,7 +942,10 @@ class FocusLoop:
             if name == "reply":
                 result, pause = await self.reply(args)
             elif name == "wait":
-                result, pause = self.wait(args.get("seconds")), True
+                if note := self.research_reminder():
+                    result = {"pending": note}
+                else:
+                    result, pause = self.wait(args.get("seconds")), True
             elif name in CHAT_TOOLS and name in self.tools.allowed():
                 import inspect
                 fn = getattr(self.tools, name)
@@ -816,14 +965,19 @@ class FocusLoop:
         except Exception as error:   # a failing tool must still answer its call, or the context breaks
             log.exception("focus tool %s failed", name)
             result = {"error": f"{name} 内部出错了（不是你的参数问题）：{type(error).__name__}: {error}"[:400]}
-        if name in ("web_search", "web_lookup", "read_page", "browse") and not (
+        if name in ("web_search", "web_lookup", "read_page") and not (
                 isinstance(result, dict) and result.get("error")):
             self.looked_up = True
+            if self.current != MAIN and isinstance(result, dict) and result.get("page_text"):
+                self.read_pages[self.current] = result
             if self.current == MAIN and isinstance(result, dict):
                 self.remember_reading(str(args.get("query") or args.get("url") or name), result)
-        if isinstance(result, dict) and result.get("error") and name not in ("reply", "wait"):
-            self.failures[signature] = self.failures.get(signature, 0) + 1
-        elif isinstance(result, dict) and result.get("error") and "内部出错" in str(result.get("error")):
+        if isinstance(result, dict) and result.get("error") and "内部出错" in str(result.get("error")):
+            self.failures[broken] = self.failures.get(broken, 0) + 1
+            if self.failures[broken] == 2:
+                self.event("error", {"chat": list(self.current or MAIN), "tool": name,
+                                     "error": str(result.get("error"))[:300]})
+        elif isinstance(result, dict) and result.get("error") and name not in ("reply", "wait"):
             self.failures[signature] = self.failures.get(signature, 0) + 1
         self.mind.add_result(call["id"], result)
         self.store.trace(self.turn_id, MAIN, "tool", {"tool": name, "args": args, "result": result,
@@ -832,7 +986,17 @@ class FocusLoop:
                             "result": json.dumps(result, ensure_ascii=False)[:600]})
         if name != "wait":
             self.consecutive_waits = 0
+        elif self.wait_until is not None:
+            self.consecutive_waits += 1          # a timed glance; three in a row ends the round
         return pause
+
+    def research_reminder(self) -> str:
+        if self.research_followup is None or self.research_nudged:
+            return ""
+        self.research_nudged = True
+        return (f"你刚答应查的事还没回到聊天 {self.ids.of(self.research_followup)}。"
+                "先看工具结果；需要的话打开原文，然后用 reply 说具体结果或说明哪里没查到。"
+                "只有真打开读过的网页（opened / web_lookup 返回的原文）算看过：没看过的别说“查了一圈”“某某那里没有”。")
 
     def remember_reading(self, query: str, result: dict):
         """What I read on my own stays with me: a finding to share later, a line in my train of thought."""
@@ -853,7 +1017,7 @@ class FocusLoop:
             self.stream.note("did", "", f"自己上网看了「{query[:40]}」：{answer[:120]}")
 
     def wait(self, seconds) -> dict:
-        if seconds is None or seconds == "":
+        if seconds in (None, "", 0, "0"):
             self.wait_until = self.wait_key = None
             self.consecutive_waits = 0
             self.event("wait", {"seconds": None})
@@ -884,7 +1048,13 @@ class FocusLoop:
         if not (override and override[0]):
             return False
         minutes = self.cfg.wechat.cat_mode_minutes
-        return not (minutes and minutes > 0 and time.time() - override[1] > minutes * 60)
+        now = time.time()
+        if minutes and minutes > 0 and now - override[1] > minutes * 60:
+            return False
+        # A chat that went quiet for hours after the request ends it too (same rule as the old path).
+        from .. import cat_mode
+        return not cat_mode.lapsed(self.store.recent(key, 60), override[1], now,
+                                   getattr(self.cfg.wechat, "cat_mode_idle_hours", 0))
 
     def blocked(self, key) -> str:
         if self.store.muted(key):
@@ -896,12 +1066,26 @@ class FocusLoop:
     def newer(self, key, since: float) -> list[Message]:
         return [m for m in self.store.recent(key, 40) if m.ts > since and not m.outgoing and m.kind != "system"]
 
+    def aim(self, key, target_id: str) -> Message | None:
+        return next((m for m in reversed(self.store.recent(key, 40)) if m.msg_id == target_id), None) \
+            or self.hub._target(key)
+
     async def reply(self, args: dict) -> tuple[dict, bool]:
-        from ..agent import bubbles
-        from . import replyer
         key = self.tools._key(args.get("chat"))
         if reason := self.blocked(key):
             return {"error": reason}, False
+        research_query = str(args.get("research_query") or "").strip()[:400]
+        research_url = str(args.get("research_url") or "").strip()
+        proactive = self.spoke_first(key)
+        if proactive and (research_query or research_url):
+            # Starting a conversation: nobody is waiting, so there is nothing to hold with a
+            # "看到个东西，我看看" line. Read it first; open only if it turned out worth sharing.
+            return {"error": "这是你主动找人，没人在等：先把东西查完、看过原文，确定真有意思再开口；"
+                             "没意思就不发"}, False
+        if research_query and "web_search" not in self.tools.allowed():
+            return {"error": "当前不能联网查资料，改用已有信息或说清情况"}, False
+        if research_query and self.research_followup is not None:
+            return {"error": "已经告诉对方会查了，继续用网页工具核对，再回查到的结果"}, False
         # What the decision was made from: the open screen, or (another chat) the moment the turn began.
         seen = self.mind.state.screen_until if key == self.mind.focus else self.turn_started
         analyze = str(args.get("chat_anlyze") or "")
@@ -916,7 +1100,6 @@ class FocusLoop:
             "effort": str(args.get("effort") or "medium"),
             "cognitive_mode": str(args.get("cognitive_mode") or ""),
             "target_length": str(args.get("target_length") or ""),
-            "personal_knowledge": str(args.get("personal_knowledge") or ""),
             "knowledge_topic": str(args.get("knowledge_topic") or ""),
             "interest": str(args.get("interest") or ""),
             "willingness_to_learn": str(args.get("willingness_to_learn") or ""),
@@ -926,159 +1109,183 @@ class FocusLoop:
             # One search is something I read, not something I know: say it the way you'd pass on news.
             speech["certainty"] = "think_so"
         act = speech["dialogue_act"]
-        know = speech["personal_knowledge"]
-        if not args.get("dialogue_act") or not know:
-            return {"error": "先按 Thinking 格式填 dialogue_act、personal_knowledge（社交闲聊填 not_applicable），"
-                             "不要直接答题"}, False
-        if act in {"answer", "partial_answer"}:
-            topic = speech["knowledge_topic"]
-            if know in {"unknown", "heard_of"}:
-                return {"error": f"你对「{topic or '这个话题'}」的个人知识是 {know}，不能直接答；"
-                                 "用 reaction/tease/refuse/defer，或先 note_knowledge（只记确实学过的），"
-                                 "或查了再说。"}, False
-            if know in {"expert", "familiar", "partial", "misunderstood"}:
-                probe = " ".join(x for x in (topic, analyze) if x)
-                known = self.memory.knowledge_for(probe, 6) if probe else []
-                rank = {"misunderstood": 0, "heard_of": 1, "partial": 2, "familiar": 3, "expert": 4}
-                if not known:
-                    return {"error": f"你的知识记忆里没有「{topic or '这个话题'}」的记录，不能自称 {know}；"
-                                     "先 note_knowledge，或改成不答/查。"}, False
-                best = max(known, key=lambda k: rank.get(k["familiarity"], 0))
-                if rank.get(know, 0) > rank.get(best["familiarity"], 0):
-                    return {"error": f"你的记录只有「{best['topic']}」{best['familiarity']}，"
-                                     f"不能按 {know} 答；降级，或先学。"}, False
+        why = str(args.get("why_me") or "")
+        if key[1].endswith("@chatroom") and why not in ("叫我", "在说我", "该我说") and not proactive:
+            # The model's own answer to "what has this got to do with me": in a group, a line that
+            # isn't for me and that I'm only chiming in on stays unsaid, like a person scrolling past.
+            # (Opening a quiet group with something of my own is initiative, not chiming in.)
+            if not why:
+                return {"error": "群聊里先填 why_me：这事和你有什么关系"}, False
+            self.store.trace(self.turn_id, key, "speech", {**speech, "why_me": why, "result": "listen"})
+            self.event("listen", {"chat": list(key), "why_me": why})
+            return {"result": "话不是冲你来的，这轮旁听，不发言"}, True
         if act == "silence" or speech["cognitive_mode"] == "silence":
             self.store.trace(self.turn_id, key, "speech", {**speech, "result": "silence"})
             return {"result": "这轮不发言"}, True
-        try:
-            raw, trace = await replyer.write(self, key, analyze=analyze, style=style, target=target,
-                                              speech=speech, images=self._native_images(key))
-        except Exception as error:
-            log.exception("replyer failed")
-            raise RuntimeError(f"嘴写不出来：{type(error).__name__}: {error}") from error
-        limit = (3 if key[1].endswith("@chatroom") else 4) + (2 if style == "长回复" else 0)
-        if speech["cognitive_mode"] in {"minimal", "acknowledge"} or speech["effort"] == "minimal":
-            limit = 1
-        lines = bubbles(raw, self.hub.agent.baseline(), limit, corpus=None) if raw.strip() else []
-        if self.cat_mode(key):
-            from .. import cat_mode
-            lines = [x for x in lines if not cat_mode.breaks_character(x)]
-        content = self.verbatim(str(args.get("content") or "").strip(), lines)
-        if content:
-            lines = [x for x in lines if x.strip() not in content]
-        self.store.trace(self.turn_id, key, "reply_request", {**trace, "analyze": analyze, "style": style,
-                                                             "target": target, "lines": lines, "content": content})
-        if not lines and not content:
-            return {"error": "嘴没写出东西（可能觉得不该说），这次就不发了"}, False
-        room = self.flood_room(key)
-        if room is not None:
-            if room <= 0:
-                # Nothing this turn can make the guard pass: end it, or the model retries `reply`
-                # with slightly different analysis text until MAX_ROUNDS, burning tokens.
-                return {"error": "这几分钟在这个聊天里已经说得够多了，这轮先结束，不要重复调用 reply；"
-                                 "等对方回了再试（真被直接问到也只回一句）"}, True
-            # The guard counts messages, and `content` is one message too: when only one is left,
-            # the exact answer goes out and the chatty lines wait.
-            lines = lines[:max(0, room - 1)] if content else lines[:room]
-        forced = False
-        if (newer := self.newer(key, seen)) and self.stale_drops.get(key, 0) >= 1:
-            # Already rewrote once for their new lines: a person sends the slightly stale reply
-            # rather than rewriting forever while the other side keeps typing.
-            forced = True
-            if key == self.mind.focus:
-                self.deferred.extend(m for m in newer if m not in self.deferred)
-                for m in newer:
-                    if m in self.pending.get(key, []):
-                        self.pending[key].remove(m)
-            self.store.trace(self.turn_id, key, "stale_sent_anyway", {"draft": lines,
-                                                                      "newer": [m.render(200) for m in newer]})
-            newer = []
-        if newer:
-            self.stale_drops[key] = self.stale_drops.get(key, 0) + 1
-            self.event("stale", {"chat": list(key), "newer": [m.render(80) for m in newer], "draft": lines})
-            self.store.trace(self.turn_id, key, "delivery_skipped", {"reason": "newer_message", "draft": lines,
-                                                                     "newer": [m.render(200) for m in newer]})
-            if key == self.mind.focus:
-                self.deferred.extend(m for m in newer if m not in self.deferred)
-                for m in newer:
-                    if m in self.pending.get(key, []):
-                        self.pending[key].remove(m)
-            return {"error": "写好之前对方又说了新的话（见上面的新消息），这条没发；看完再决定", "draft": lines}, False
-        proactive = self.spoke_first(key)
-        sent = await self.speak(key, lines, content, target, forced=forced)
+        images = self._native_images(key)
+        planner_words = str(args.get("content") or "").strip()
+        interrupted: list[Message] = []     # lines that came in while I was writing
+        draft: list[str] = []               # what I was about to send when they came in
+        reviewed = False                    # one glance at the new lines before sending, not a rewrite loop
+        review = self.cfg.mind.rewrite_on_interrupt
+        if proactive:
+            speech["opener"] = "1"      # the writer gets what I found, not just "share something"
+
+        def glance(new: list[Message], lines: list[str], content: str, why: str):
+            # Whoever said them, the writer looks at the new lines next to the draft and decides
+            # whether it still fits: send it, adjust it, or drop it (someone already answered).
+            nonlocal reviewed, draft, seen
+            reviewed = True
+            self._absorb(key, new)
+            interrupted.extend(new)
+            draft = lines + ([content] if content else [])
+            seen = max(seen, max(m.ts for m in new))
+            self.event("interrupted", {"chat": list(key), "newer": [m.render(80) for m in new], "draft": draft})
+            self.store.trace(self.turn_id, key, "interrupted_rewrite", {
+                "draft": draft, "newer": [m.render(200) for m in new], "at": why})
+
+        while True:
+            lines, content = await self._compose(key, analyze=analyze, style=style, target=target, speech=speech,
+                                                 images=images, planner_words=planner_words,
+                                                 interrupted=interrupted, draft=draft)
+            if not lines and not content:
+                if interrupted:
+                    self.store.trace(self.turn_id, key, "dropped_after_glance", {
+                        "draft": draft, "newer": [m.render(200) for m in interrupted]})
+                    return {"result": "看了新来的消息，觉得刚才想说的现在不合适了，这次没发；不用再补"}, False
+                return {"error": "嘴没写出东西（可能觉得不该说），这次就不发了"}, False
+            newer = [m for m in self.newer(key, seen) if m not in interrupted]
+            if newer and review and not reviewed:
+                glance(newer, lines, content, "after_writing")
+                continue
+            if newer and not review and self.stale_drops.get(key, 0) < 1:
+                self.stale_drops[key] = self.stale_drops.get(key, 0) + 1
+                self.event("stale", {"chat": list(key), "newer": [m.render(80) for m in newer], "draft": lines})
+                self.store.trace(self.turn_id, key, "delivery_skipped", {"reason": "newer_message", "draft": lines,
+                                                                         "newer": [m.render(200) for m in newer]})
+                return {"error": "写好之前对方又说了新的话（见上面的新消息），这条没发；看完再决定", "draft": lines}, False
+            if newer:
+                # Already looked once: send rather than rewriting forever while the room keeps typing.
+                self._absorb(key, newer)
+                self.store.trace(self.turn_id, key, "stale_sent_anyway", {"draft": lines,
+                                                                          "newer": [m.render(200) for m in newer]})
+            sent = await self.speak(key, lines, content, target, forced=reviewed or bool(newer))
+            if (isinstance(sent, dict) and "_newer" in sent and not sent.get("sent") and review and not reviewed):
+                # New lines showed up just as the first bubble was about to go. The reader may not
+                # have stored them yet: give it a moment, then the same single glance.
+                fresh = [m for m in sent["_newer"] if m not in interrupted]
+                if not fresh:
+                    await asyncio.sleep(1.5)
+                    fresh = [m for m in self.newer(key, seen) if m not in interrupted]
+                if fresh:
+                    glance(fresh, lines, content, "before_sending")
+                    continue
+                reviewed = True
+                sent = await self.speak(key, lines, content, target, forced=True)
+            break
         if isinstance(sent, dict):
+            sent.pop("_newer", None)
             return sent, False
         if proactive and (initiative := getattr(self.hub, "initiative", None)):
             initiative.proactive_sent(key[1])
         if (life := getattr(self.hub, "life", None)) is not None and hasattr(life, "engaged"):
             life.engaged(self.tools._title(key))
-        note = ""
-        if args.get("attach_emoji") and key[0] == "wechat":
-            from . import emoji
-            found = emoji.pick(self.store, self.cfg.data_dir / "media", str(args["attach_emoji"]))
-            if found:
-                await self.send_image(key, found[0])
-                note = f"，还发了表情（{found[1]}）"
+        note = (f"（写的时候又来了 {len(interrupted)} 条，发之前看过了，已经算进这次的话里，不用再单独回）"
+                if interrupted else "")
+        if (emoji := str(args.get("attach_emoji") or "").strip()) and key[0] == "wechat":
+            number = emoji.lstrip("#＃")
+            sticker = await self.tools.shelf_send(key, int(number) if number.isdecimal() else 0,
+                                                  "" if number.isdecimal() else emoji)
+            if sticker.get("result") in ("sent", "preview"):
+                note += f"，还发了表情（{sticker['description']}）"
             else:
-                note = "，没有合适的表情包"
+                note += f"，表情没发：{sticker.get('error', '')}"
         preview = self.hub.is_preview(*key)
         self.store.turn(key, target, "reply", "preview" if preview else "sent", preview, cue=analyze[:200],
                         turn_id=self.turn_id)
         said = lines + ([content] if content else [])
+        if research_query:
+            self.research_followup = key
+            name = "web_lookup" if research_url and "web_lookup" in self.tools.allowed() else "web_search"
+            if name == "web_lookup":
+                finding = await self.tools.web_lookup(research_query, research_url)
+            else:
+                finding = await self.tools.web_search(research_query)
+            if finding.get("page_text"):
+                self.read_pages[key] = finding
+            self.store.trace(self.turn_id, key, "tool", {"tool": name, "query": research_query, "result": finding})
+            return {"result": "已先回了一句。看以下结果，必要时打开原文，再把具体发现或查证进展告诉对方。",
+                    "lines": said, "research": finding}, False
+        if key == self.research_followup and act in {"answer", "partial_answer", "refuse", "defer"}:
+            self.research_followup = None
         if (args.get("after_reply") or "wait") == "continue":
             return {"result": f"已发出{note}", "lines": said}, False
         if args.get("wait_seconds") is not None:
             self.wait(args.get("wait_seconds"))
         return {"result": f"已发出{note}，本轮结束", "lines": said}, True
 
-    def flood_room(self, key) -> int | None:
-        """How many more messages this chat can take from me in the next while (None = no limit hit).
-        A person doesn't machine-gun a chat: group 8 per 5 min; private 6 + what they said."""
-        if not self.cfg.wechat.flood_guard:
-            return None
+    def _absorb(self, key, newer: list[Message]):
+        """Lines that came in while I was busy with this chat: onto the screen after this tool
+        result, and out of the queue (they are being answered now, not in a later turn)."""
+        if key != self.mind.focus:
+            return
+        self.deferred.extend(m for m in newer if m not in self.deferred)
+        for m in newer:
+            if m in self.pending.get(key, []):
+                self.pending[key].remove(m)
+
+    @staticmethod
+    def split_lines(raw: str) -> list[str]:
+        """The writer's contract: one line = one message. A fenced code block stays one message.
+        Nothing is dropped or rewritten here; what to say is entirely the writer's call."""
+        out, block = [], None
+        for line in (raw or "").splitlines():
+            if block is not None:
+                block.append(line)
+                if line.strip().startswith("```"):
+                    out.append("\n".join(block))
+                    block = None
+                continue
+            if line.strip().startswith("```"):
+                block = [line]
+                continue
+            if line.strip():
+                out.append(line.strip())
+        if block:
+            out.append("\n".join(block))
+        return out
+
+    async def _compose(self, key, *, analyze: str, style: str, target: str, speech: dict, images,
+                       planner_words: str, interrupted: list[Message],
+                       draft: list[str] | None = None) -> tuple[list[str], str]:
+        """The writer's words as messages. Everything about what goes out — tone, length, whether
+        the planner's exact `content` is included, staying in character — is decided by the model
+        from its prompt; nothing here filters, matches or rewrites its output."""
+        from . import replyer
+        try:
+            raw, trace = await replyer.write(self, key, analyze=analyze, style=style, target=target, speech=speech,
+                                              images=images, interrupted=interrupted or None, exact=planner_words,
+                                              draft=draft or None)
+        except Exception as error:
+            log.exception("replyer failed")
+            raise RuntimeError(f"嘴写不出来：{type(error).__name__}: {error}") from error
+        lines = self.split_lines(raw)
+        self.store.trace(self.turn_id, key, "reply_request", {**trace, "analyze": analyze, "style": style,
+                                                             "target": target, "lines": lines, "content": planner_words})
+        return lines, ""
+
+    def pace(self, key) -> str:
+        """How much I've been talking here lately — a fact for the model to weigh, not a limit."""
         since = time.time() - 300
         mine = self.store.db.execute(
             "SELECT count(*) FROM messages WHERE channel=? AND chat=? AND ts>? "
             "AND json_extract(payload,'$.by_agent') AND json_extract(payload,'$.outgoing')", (*key, since)).fetchone()[0]
-        if key[1].endswith("@chatroom"):
-            allowance = 8
-        else:
-            theirs = self.store.db.execute(
-                "SELECT count(*) FROM messages WHERE channel=? AND chat=? AND ts>? AND NOT json_extract(payload,'$.outgoing')",
-                (*key, since)).fetchone()[0]
-            allowance = min(16, 6 + theirs)
-        room = allowance - mine
-        if room > 4:
-            return None
-        # A question can sit further back than the last three lines: look at the recent window.
-        asked = any(m.mentions_me or m.reply_to_me or ASK.search(m.text or "")
-                    for m in self.store.recent(key, 10) if not m.outgoing)
-        return max(room, 1 if asked else room)
-
-    @staticmethod
-    def verbatim(content: str, lines: list[str]) -> str:
-        """`content` is for things that must go out exactly (code, a computed result, a link).
-        Ordinary chat put there would be said twice next to what the replyer wrote."""
-        if not content:
+        theirs = self.store.db.execute(
+            "SELECT count(*) FROM messages WHERE channel=? AND chat=? AND ts>? AND NOT json_extract(payload,'$.outgoing')",
+            (*key, since)).fetchone()[0]
+        if not mine and not theirs:
             return ""
-        import re as _re
-        # Dates and real numbers are facts: a long answer full of them is not "ordinary chat"
-        # just because its digit density is lower than a code block's.
-        exact = ("`" * 3 in content or _re.search(r"https?://", content)
-                 or _re.search(r"\d{4}\s*年|\d{1,2}\s*月|\d{1,2}\s*日", content)
-                 or _re.search(r"\d{3,}", content)
-                 or sum(ch.isdigit() or ch in "=+-*/^()[]{}<>_." for ch in content) >= max(6, len(content) // 6)
-                 or _re.search(r"\b(?:def|import|print|return|Traceback|Error)\b", content))
-        if not exact:
-            return ""
-        def grams(t):
-            t = "".join(t.split())
-            return {t[i:i + 2] for i in range(len(t) - 1)}
-        said = grams(" ".join(lines))
-        mine = grams(content)
-        if said and mine and len(said & mine) / len(mine) > 0.6:
-            return ""          # the replyer already said it
-        return content
+        return f"最近 5 分钟这个聊天：你发了 {mine} 条，别人发了 {theirs} 条（自己掂量会不会刷屏）"
 
     def spoke_first(self, key) -> bool:
         """Nobody in this chat was waiting for me: saying something now is starting a conversation."""
@@ -1089,14 +1296,13 @@ class FocusLoop:
         return time.time() - theirs[-1].ts > 30 * 60 and (not recent or recent[-1].outgoing
                                                           or time.time() - recent[-1].ts > 30 * 60)
 
-    def seen_target(self, key, target, everything: bool = False):
-        """The message the channel checks freshness against: the newest one I have actually seen
-        (or everything so far, once I decided to send regardless), not the one I happen to answer."""
+    def seen_target(self, key, target):
+        """The message the channel checks freshness against: the newest one I have actually seen,
+        not the one I happen to answer."""
         if key[0] != "wechat" or target is None:
             return target
-        limit = None if everything else self.mind.state.screen_until if key == self.mind.focus else self.turn_started
-        ids = [int(m.msg_id) for m in self.store.recent(key, 40)
-               if m.msg_id.isdecimal() and (limit is None or m.ts <= limit)]
+        limit = self.mind.state.screen_until if key == self.mind.focus else self.turn_started
+        ids = [int(m.msg_id) for m in self.store.recent(key, 40) if m.msg_id.isdecimal() and m.ts <= limit]
         if str(target.msg_id).isdecimal():
             ids.append(int(target.msg_id))
         if not ids:
@@ -1106,8 +1312,7 @@ class FocusLoop:
 
     async def speak(self, key, lines: list[str], content: str, target_id: str, forced: bool = False):
         from ..rhythm import Rhythm
-        target = next((m for m in reversed(self.store.recent(key, 40)) if m.msg_id == target_id), None) \
-            or self.hub._target(key)
+        target = self.aim(key, target_id)
         style = self.hub.agent.baseline()
         rhythm = Rhythm(self.cfg.rhythm)
         out = list(lines) + ([content] if content else [])
@@ -1116,26 +1321,28 @@ class FocusLoop:
         for i, line in enumerate(out):
             await asyncio.sleep(rhythm.gap(line, style) if i else max(react, min(3.0, rhythm.gap(line, style))))
             if (not i and not forced and react > 1 and self.stale_drops.get(key, 0) < 1
-                    and (newer := self.newer(key, self.mind.state.screen_until)) and key == self.mind.focus):
+                    and key == self.mind.focus
+                    and (newer := self.newer(key, self.mind.state.screen_until))):
                 self.stale_drops[key] = self.stale_drops.get(key, 0) + 1
-                self.deferred.extend(m for m in newer if m not in self.deferred)
+                self._absorb(key, newer)
                 return {"error": "正要发的时候对方又说话了，这条没发；看完新消息再决定"
-                                 "（再写一次就会照发，不用等他说完）", "draft": out}
+                                 "（再写一次就会照发，不用等他说完）", "draft": out, "_newer": newer}
             if reason := self.blocked(key):
                 return {"error": f"发到一半停下：{reason}", "sent": i}
-            # Once the first bubble is out, the rest of what I was typing goes out too.
-            fresh = self.seen_target(key, target, everything=bool(i) or forced)
+            # Once the first bubble is out (or I decided to send regardless), the rest of what I was
+            # typing goes out too: no freshness check, or the room talking on cuts me off mid-thought.
+            check = not i and not forced
             try:
-                await self.hub.deliver(fresh, line)
+                await self.hub.deliver(self.seen_target(key, target) if check else target, line,
+                                       fresh=check)
             except DeliveryError as error:
                 if error.code != "stale_reply":
                     raise
                 self.stale_drops[key] = self.stale_drops.get(key, 0) + 1
-                if key == self.mind.focus:
-                    newer = self.newer(key, self.mind.state.screen_until)
-                    self.deferred.extend(m for m in newer if m not in self.deferred)
+                newer = self.newer(key, self.mind.state.screen_until) if key == self.mind.focus else []
+                self._absorb(key, newer)
                 return {"error": "正要发的时候对方又说话了，这条没发；看完新消息再决定"
-                                 "（再写一次就会照发）", "draft": out[i:], "sent": i}
+                                 "（再写一次就会照发）", "draft": out[i:], "sent": i, "_newer": newer}
         self.event("reply", {"chat": list(key), "lines": out, "preview": self.hub.is_preview(*key)})
         # Like a person after sending: keep the chat open a little while for the answer.
         self.attending, self.attending_until = key, time.time() + (60 if key[1].endswith("@chatroom") else 120)

@@ -52,7 +52,9 @@ class LLMConfig:
     # subscription through the Codex login, DeepSeek as fallback).
     focus_backend: str = "deepseek"
     focus_model: str = ""         # codex_http model; empty = llm.model or gpt-5.6-luna
-    writer_backend: str = ""      # the words that go out: "deepseek", or "" = same as focus_backend
+    focus_effort: str = "low"     # GPT reasoning for the planner, independent of the writer
+    writer_backend: str = ""      # the words that go out: "deepseek" / "codex_http", or "" = same as focus_backend
+    draw_model: str = ""          # draw_meme on the subscription; empty = focus_model
 
     @property
     def selected_model(self) -> str:
@@ -117,6 +119,12 @@ class MindConfig:
     presence: bool = True          # follow the owner's usual hours (sleep at night)
     glance_seconds: float = 3.0    # base time to notice a new message while around
     max_defer_hours: float = 9.0
+    # Memory (focus loop): semantic recall next to the n-gram match, and the idle-time pass that
+    # turns what people asked of me into standing per-person rules (editable memory blocks).
+    embeddings: bool = True
+    embed_model: str = "BAAI/bge-small-zh-v1.5"   # local ONNX model via fastembed, downloaded once
+    consolidate_idle_minutes: float = 4.0          # quiet this long → tidy memory blocks (0 = never)
+    rewrite_on_interrupt: bool = True              # new lines while writing: rewrite once and send, don't drop
 
 
 @dataclass
@@ -149,6 +157,7 @@ class AgentConfig:
     core_loop: bool = False       # one agent handles each event with WeChat-as-tools (native tool calling)
     loop: str = ""                # "focus": the single main loop (twin/focus, after MaiBot); "" = per-chat sessions
     voice_pass: bool = False      # rewrite each reply's wording from the owner's real messages (same meaning)
+    humanize: bool = True         # tell the writer how not to sound like an AI (prompt only, no output check)
 
 
 @dataclass
@@ -169,6 +178,9 @@ class ExplorationConfig:
     daily_limit: int = 3
     max_steps: int = 8
     browser_ws: str = ""       # optional endpoint for a separate Chromium container
+    search_url: str = ""       # local SearXNG (scripts/twin-search.sh), e.g. http://127.0.0.1:8772
+    firefox_cookies: bool = False  # lend the owner's Firefox logins to the agent's browser
+    firefox_profile: str = ""      # profile dir or name; empty = the one whose cookies changed last
 
 
 @dataclass
@@ -208,6 +220,12 @@ def load_config(root: Path | None = None) -> Config:
     env = load_env(root / ".env")
     raw: dict[str, Any] = {}
     cfg_path = root / "config.toml"
+    default = root / "config.default.toml"
+    if not cfg_path.exists() and default.exists():
+        # A fresh checkout: start from the profile's shipped config. config.toml is the local,
+        # git-ignored copy the console edits from here on.
+        import shutil
+        shutil.copyfile(default, cfg_path)
     if cfg_path.exists():
         raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     cfg = Config(root=root, env=env)

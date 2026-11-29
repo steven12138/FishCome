@@ -9,17 +9,19 @@ paying the failing round trip every time.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import time
 from pathlib import Path
+
+import httpx
 
 from .base import LLM, LLMError
 
 log = logging.getLogger(__name__)
 HARD = re.compile(r"\b(?:401|402|403)\b|insufficient[ _]balance|invalid api key|unauthori[sz]ed|"
                   r"not logged in|quota|usage limit|rate limit", re.I)
+BACKEND_ERRORS = (LLMError, TimeoutError, OSError, httpx.TransportError)
 
 
 class FallbackLLM:
@@ -47,7 +49,7 @@ class FallbackLLM:
             backend = self.backends[i]
             try:
                 text = await backend.complete(system, prompt)
-            except (LLMError, TimeoutError, asyncio.TimeoutError, OSError) as error:
+            except BACKEND_ERRORS as error:
                 message = f"{backend.name}: {type(error).__name__}: {error}"[:400]
                 errors.append(message)
                 if HARD.search(str(error)):
@@ -71,7 +73,7 @@ class FallbackLLM:
             return await self.complete(system, prompt)
         try:
             text = await see(system, prompt, images)
-        except (LLMError, TimeoutError, OSError) as error:
+        except BACKEND_ERRORS as error:
             message = f"{primary.name}: {type(error).__name__}: {error}"[:400]
             if HARD.search(str(error)):
                 self.open_until[0] = time.monotonic() + self.cooldown
@@ -94,7 +96,7 @@ class FallbackLLM:
                 continue
             try:
                 message = await backend.chat(messages, tools)
-            except (LLMError, TimeoutError, asyncio.TimeoutError, OSError) as error:
+            except BACKEND_ERRORS as error:
                 errors.append(f"{backend.name}: {error}"[:300])
                 if HARD.search(str(error)):
                     self.open_until[i] = time.monotonic() + self.cooldown
