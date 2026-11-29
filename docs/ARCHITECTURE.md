@@ -65,7 +65,7 @@ src/
 │   │   ├── context.py       MindContext：模块化的单一上下文（身份/人物/事实/摘要/屏幕/草稿/当下）
 │   │   ├── tools.py         Toolbox：所有工具的 schema 与实现、能力组（discover_tools）
 │   │   ├── replyer.py       "嘴"：按 planner 的意图、用主人的口吻写出要发的话
-│   │   ├── prompts.py       planner / writer / 折叠摘要等提示词（源自 MaiBot Maisaka，GPL-3.0）
+│   │   ├── prompts.py       planner / writer / 折叠摘要等提示词（结构借鉴 MaiBot Maisaka）
 │   │   ├── humanize.py      去 AI 腔的写作规则（只告诉 writer，不改它的输出）
 │   │   ├── memory.py        长期记忆：记忆流、想起来的事、人物档案、心情/温度、知识、规矩块、日记
 │   │   ├── embed.py         本地向量（fastembed + bge-small-zh，ONNX，关掉空转）
@@ -83,7 +83,7 @@ src/
 │   ├── channels/            wechat（原生）/ wechat_notifications / telegram / api / web / console
 │   ├── llm/                 后端：codex_http（ChatGPT 订阅）、DeepSeek/Anthropic/OpenAI 兼容、CLI；
 │   │                        FallbackLLM（熔断降级）、MeteredLLM（计量 + 热切换）
-│   ├── memory/              Store（SQLite）、主人风格学习、历史导入、卫生（排除别的 bot 的话）
+│   ├── memory/              Store（SQLite）、主人风格学习、历史导入
 │   ├── tools/               browser（Playwright）、firefox（cookie）、search（SearXNG/博查/Tavily/Bing）、
 │   │                        python（bwrap 沙盒）、draw（Codex 生图）、runner、deepseek_search
 │   └── agent.py / session.py / core.py / mind.py / group.py / lookup.py / interests.py

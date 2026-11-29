@@ -10,6 +10,7 @@
 ![Platform](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)
 ![WeChat](https://img.shields.io/badge/WeChat-4.1.13%20Linux-07C160?logo=wechat&logoColor=white)
 ![LLM](https://img.shields.io/badge/LLM-DeepSeek%20%7C%20ChatGPT-412991)
+![License](https://img.shields.io/badge/license-MIT-green)
 ![Status](https://img.shields.io/badge/status-experimental-orange)
 
 [特性](#-特性) · [快速开始](#-快速开始) · [工作原理](#-工作原理) · [配置](#%EF%B8%8F-配置) · [控制台](#%EF%B8%8F-控制台) · [FAQ](#-faq) · [架构文档](docs/ARCHITECTURE.md)
@@ -230,18 +231,17 @@ ptrace 同一时间只允许一个调试器附着，沙盒重启/登录截获密
 
 ## 🙏 致谢
 
-- [MaiBot](https://github.com/Mai-with-u/MaiBot) —— 主循环（Focus / Maisaka）、防抖、planner / replyer / 压缩提示词的来源（GPL-3.0）
+- [MaiBot](https://github.com/Mai-with-u/MaiBot) —— 主循环借鉴了它的 Focus 模式（Maisaka）：planner / replyer 分工、reply / wait 工具、按聊天防抖、上下文压缩
 - [Open WebUI](https://github.com/open-webui/open-webui) —— 控制台的上游
 - [Generative Agents](https://arxiv.org/abs/2304.03442)、[Inner Thoughts](https://arxiv.org/html/2501.00383v2)、[HUMA](https://arxiv.org/html/2511.17315v1)、MemGPT / Letta —— 记忆流、反思、发言意愿与打断改写的思路
-- [humanizer-zh](https://github.com/wangyuanchuan2022/humanizer-zh) 等去 AI 腔规则；[fastembed](https://github.com/qdrant/fastembed) + [bge-small-zh](https://huggingface.co/BAAI/bge-small-zh-v1.5)；[SearXNG](https://github.com/searxng/searxng)；[Playwright](https://playwright.dev/)
+- 去 AI 腔规则改编自 [humanizer-zh](https://github.com/wangyuanchuan2022/humanizer-zh)、[humanizer-zh-cn](https://github.com/holygeek00/humanizer-zh-cn)、[humanizer](https://github.com/blader/humanizer)（MIT）；[fastembed](https://github.com/qdrant/fastembed) + [bge-small-zh](https://huggingface.co/BAAI/bge-small-zh-v1.5)；[SearXNG](https://github.com/searxng/searxng)；[Playwright](https://playwright.dev/)
 - 大肥鱼形象：上善无形「溟月」原型，ZipZipPipe 二创，TreapGoGo 与社区维护的 Q 版三视图（CC BY-NC-SA 4.0）
 
 ## 📄 许可
 
-仓库暂未附带统一的 LICENSE 文件，使用前请注意：
+[MIT](LICENSE)。例外与第三方说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：
 
-- `src/twin/focus/` 中移植自 MaiBot 的部分（主循环、防抖、提示词等，文件头已标注）为 **GPL-3.0**，分发包含它们的作品须遵守 GPL-3.0。
-- `profiles/sandbox-agent/references/self.png` 为 **CC BY-NC-SA 4.0**，仅限非商业使用。
-- 控制台 fork 遵守 Open WebUI 自身的许可（含品牌条款）。
+- `profiles/sandbox-agent/references/self.png` 是社区同人设定图，**CC BY-NC-SA 4.0**，仅限非商业使用，不在 MIT 范围内。
+- 控制台（Open WebUI 的 fork）不在本仓库，遵守 Open WebUI 自身的许可（含品牌条款）。
 
 本项目与腾讯、深度求索、OpenAI 均无关联。

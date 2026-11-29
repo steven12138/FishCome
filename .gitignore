@@ -9,7 +9,6 @@ config.toml
 config.toml.bak-*
 .webui_secret_key
 .codex-attachments/
-integrations/maibot/*/config.toml
 
 # Profiles: a de-identified persona (config.default.toml, copied to config.toml on first run), the
 # self it grew (seed.json) and its character sheet ship with the repo. The live config.toml, exports
