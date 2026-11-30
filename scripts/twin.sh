@@ -7,8 +7,8 @@
 #   scripts/twin.sh stop      stop everything (waits for a reply in progress to finish, at most 60s)
 #   scripts/twin.sh status    what's running + a warning when src/ is newer than the running bridge
 #   scripts/twin.sh logs      follow the logs (Ctrl-C to quit)
-#   add "bridge", "webui", "browser" or "brain" (MaiBot, agent profile) to act on one part only:
-#   scripts/twin.sh reload bridge / restart webui / status bridge ...
+#   add "wechat", "bridge", "webui", "browser", "search" or "brain" to act on one part only:
+#   scripts/twin.sh reload bridge / restart webui / status bridge / stop wechat ...
 #
 # "start" deliberately does not restart a running bridge: after editing code run "reload".
 # status/start flag a bridge whose process is older than src/, so a forgotten restart is visible.
@@ -20,7 +20,10 @@
 #                        scripts/agent.sh is a shortcut for this.
 #
 # Approval (preview) mode is NOT changed here: it stays whatever you set in the console.
-# The WeChat sandbox itself (wxkit sandbox supervise) is never touched by this script.
+# WeChat: the profile's [wechat] instance decides. "sandbox:<name>" is started with the rest
+# (wxkit sandbox start <name>, idempotent); a plain "stop" leaves it running, because a fresh
+# client has to log in again; only "stop wechat" / "restart wechat" stop it. "host" is the
+# owner's own client and is never touched.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # open-webui / uv live in ~/.local/bin, which non-login shells may not have on PATH.
@@ -36,13 +39,15 @@ SEARCH_PAT='podman run --rm --init --name twin-search |docker run --rm --init --
 case "${TWIN_PROFILE:-main}" in
     agent)
         PROFILE=agent
-        DATA="$ROOT/profiles/sandbox-agent/data"
+        CFG_ROOT="$ROOT/profiles/sandbox-agent"
+        DATA="$CFG_ROOT/data"
         BRIDGE_PORT=8768; WEBUI_PORT=3001
         BRIDGE_PAT='^[^ ]*python[^ ]* -m twin api --root [^ ]*/profiles/sandbox-agent '
         WEBUI_PAT='^[^ ]*python[^ ]* [^ ]*/open-webui serve --host 127\.0\.0\.1 --port 3001$'
         PARTS="bridge webui browser search" ;;   # MaiBot (brain) is reference code now, not a running part
     main)
         PROFILE=main
+        CFG_ROOT="$ROOT"
         DATA="$ROOT/data"
         BRIDGE_PORT=8766; WEBUI_PORT=3000
         BRIDGE_PAT='^[^ ]*python[^ ]* [^ ]*/bin/twin api'
@@ -54,6 +59,21 @@ RUN="$DATA/run"
 LOGS="$DATA/logs"
 mkdir -p "$RUN" "$LOGS"
 [ "$PROFILE" = agent ] && ENTRY="scripts/agent.sh" || ENTRY="scripts/twin.sh"
+
+# Which WeChat this profile drives: [wechat] instance in its config.toml (shipped default if none yet).
+INSTANCE="$("$ROOT/.venv/bin/python" - "$CFG_ROOT" <<'PY' 2>/dev/null || echo host
+import pathlib, sys, tomllib
+root = pathlib.Path(sys.argv[1])
+for name in ("config.toml", "config.default.toml"):
+    if (root / name).exists():
+        print(tomllib.loads((root / name).read_text(encoding="utf-8")).get("wechat", {}).get("instance", "host"))
+        break
+else:
+    print("host")
+PY
+)"
+case "$INSTANCE" in sandbox:?*) BOX="${INSTANCE#sandbox:}"; PARTS="wechat $PARTS" ;; *) BOX="" ;; esac
+WXKIT_HOME_DIR="${WXKIT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/wxkit}"
 
 pids() {   # pids of one component: pid file first, then any stray match
     { [ -f "$RUN/$1.pid" ] && cat "$RUN/$1.pid"; pgrep -f "$2" || true; } 2>/dev/null |
@@ -76,6 +96,40 @@ stale_hint() {  # pid [quiet] — say when src/ changed after this process start
 }
 
 api() { curl -s -m 4 "http://127.0.0.1:$BRIDGE_PORT$1" 2>/dev/null || true; }
+
+sandbox() { "$ROOT/.venv/bin/python" -m wxkit sandbox "$1" "$BOX" 2>>"$LOGS/wechat.log"; }
+
+wechat_line() {   # prefix — one line from `wxkit sandbox status/start` JSON on stdin
+    python3 -c 'import json, sys
+prefix, box = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print(prefix + "状态读不出来（看 wechat.log）"); sys.exit()
+if not d.get("running"):
+    print(prefix + "没在运行"); sys.exit()
+pids = " ".join(str(p) for p in d.get("wechat_pids") or [])
+if d.get("logged_in"):
+    account = d.get("account")
+    print(f"{prefix}运行中 pid {pids}，已登录 {account}")
+else:
+    print(f"{prefix}运行中 pid {pids}，还没登录（记住的账号会自动点登录，手机上可能要确认；"
+          f"出二维码就运行 .venv/bin/python -m wxkit login --instance sandbox:{box}）")' "$1" "$BOX"
+}
+
+start_wechat() {
+    current="$(sandbox status)"
+    if printf '%s' "$current" | grep -q '"running": true'; then
+        printf '%s' "$current" | wechat_line "沙盒微信 $BOX：已在运行，"
+        return
+    fi
+    echo "沙盒微信 $BOX：启动中…"
+    sandbox start | wechat_line "沙盒微信 $BOX："
+}
+
+stop_wechat() {
+    sandbox stop | wechat_line "沙盒微信 $BOX：" | sed 's/：没在运行$/：已停止/'
+}
 
 start_bridge() {
     if [ -n "$(pids bridge "$BRIDGE_PAT")" ]; then
@@ -171,7 +225,9 @@ has() { case " $PARTS " in *" $1 "*) [ "$WHAT" = all ] || [ "$WHAT" = "$1" ] ;; 
 
 status() {
     b="$(pids bridge "$BRIDGE_PAT" | tr '\n' ' ')"; w="$(pids webui "$WEBUI_PAT" | tr '\n' ' ')"
-    [ "$PROFILE" = agent ] && echo "（小号 sandbox:agent）"
+    [ "$PROFILE" = agent ] && echo "（小号 $INSTANCE）"
+    if [ -n "$BOX" ]; then sandbox status | wechat_line "沙盒微信 $BOX："
+    else echo "微信：主机客户端（instance=host，脚本不管它）"; fi
     if [ -n "$b" ]; then echo "微信桥：运行中 pid $b"; else echo "微信桥：没在运行"; fi
     for p in $b; do stale_hint "$p"; done
     if [ -n "$w" ]; then echo "控制台：运行中 pid $w"; else echo "控制台：没在运行"; fi
@@ -199,10 +255,14 @@ print("  微信：" + ("已连接" if ch.get("ready") else "没连上（" + str(
     return 0
 }
 
-WHAT="${2:-all}"            # all | bridge | webui | browser | brain
-case "$WHAT" in all|bridge|webui|browser|search|brain) ;; *) echo "第二个参数只能是 all、bridge、webui、browser、search 或 brain" >&2; exit 2 ;; esac
+WHAT="${2:-all}"            # all | wechat | bridge | webui | browser | search | brain
+case "$WHAT" in all|wechat|bridge|webui|browser|search|brain) ;; *) echo "第二个参数只能是 all、wechat、bridge、webui、browser、search 或 brain" >&2; exit 2 ;; esac
+if [ "$WHAT" = wechat ] && [ -z "$BOX" ]; then
+    echo "这个 profile 的 [wechat] instance 是 $INSTANCE，不是沙盒：脚本不管主机微信" >&2; exit 2
+fi
 case "${1:-status}" in
-    start)   has browser && start_browser
+    start)   has wechat && start_wechat
+             has browser && start_browser
              has search && start_search
              has brain && start_brain
              has bridge && start_bridge
@@ -216,6 +276,8 @@ case "${1:-status}" in
              has browser && stop_one browser "$BROWSER_PAT" "浏览器容器"
              has search && stop_one search "$SEARCH_PAT" "搜索容器"
              has brain && stop_one brain "$BRAIN_PAT" "MaiBot"
+             if [ "$WHAT" = wechat ]; then stop_wechat
+             elif [ "$WHAT" = all ] && [ -n "$BOX" ]; then echo "沙盒微信 $BOX：保持运行（要停：$ENTRY stop wechat）"; fi
              true ;;
     restart) "$0" stop "$WHAT"; "$0" start "$WHAT" ;;
     reload)  # edited code: restart the bridge only, unless a part was named
@@ -223,8 +285,9 @@ case "${1:-status}" in
     status)  status ;;
     logs)    set -- "$LOGS/bridge.log" "$LOGS/webui.log"
              case " $PARTS " in *" browser "*) set -- "$@" "$LOGS/browser.log" "$LOGS/brain.log" ;; esac
+             [ -n "$BOX" ] && set -- "$@" "$WXKIT_HOME_DIR/sandboxes/$BOX/run/supervisor.log"
              exec tail -n 30 -F "$@" ;;
-    *)       echo "用法：[TWIN_PROFILE=agent] $0 start|reload|stop|restart|status|logs [all|bridge|webui|browser|brain]" >&2
+    *)       echo "用法：[TWIN_PROFILE=agent] $0 start|reload|stop|restart|status|logs [all|wechat|bridge|webui|browser|search|brain]" >&2
              echo "  改完 src/ 代码用 reload（默认只重启微信桥）；start 不会重启已在运行的进程" >&2
              exit 2 ;;
 esac

@@ -16,10 +16,10 @@ Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节
 
 1. **代码与依赖**：`uv sync --locked`；`uv tool install --python 3.12 open-webui`；`podman`；`gdb`；`bubblewrap`；`sqlcipher`。
 2. **密钥**：`cp .env.example .env`，至少填 `DEEPSEEK_API_KEY`。画图和主 LLM 用 ChatGPT 订阅：`codex login`。
-3. **沙盒微信**：装 `wechat-universal`（4.1.13），`python -m wxkit sandbox start agent`，`python -m wxkit login --instance sandbox:agent` 扫码登录**你自己的小号**。
+3. **沙盒微信**：装 `wechat-universal`（4.1.13）。第 6 步会按 `[wechat] instance` 自动启动沙盒；第一次要用 `python -m wxkit login --instance sandbox:agent` 扫码登录**你自己的小号**，之后记住的账号会自动点登录。
 4. **填主人身份**：`profiles/sandbox-agent/config.toml`（第一次启动后生成，也可以先手动从 `config.default.toml` 复制）里 `[agent] owner_ids / owner_names` 填你自己的 wxid 和群昵称；不填也能跑，只是没有"主人"。
 5. **控制台**：构建 Open WebUI 分叉（`~/Documents/ddd/open-webui` 的 `twin` 分支，`scripts/build-webui.sh`），或设 `TWIN_WEBUI_BUILD` 指向构建产物。
-6. **启动**：`scripts/agent.sh start`（桥 8768、控制台 3001、浏览器容器 8771、SearXNG 8772），打开 http://127.0.0.1:3001 。
+6. **启动**：`scripts/agent.sh start`（沙盒微信 + 桥 8768、控制台 3001、浏览器容器 8771、SearXNG 8772，已在运行的部分跳过），打开 http://127.0.0.1:3001 。
 
 `firefox_cookies = true` 会读**本机**当前 Firefox 的登录态，不想要就关掉。
 
@@ -159,11 +159,12 @@ bot.run()
 | `GET /media/{chat}/{msg_id}?quality=hd\|thumb` | 图片、视频、表情或文件原件 |
 | `POST /send` `{to, text}`、`POST /send/image` `{to, path}` 或 multipart | 发送 |
 
-**让 Twin 用沙盒账号**：本机 `profiles/sandbox-agent/config.toml` 绑定 `sandbox:agent`，可以直接使用主号 `[agent].persona` 的口吻。小号有自己的数据目录和控制台，配置和消息库都位于 `profiles/sandbox-agent/`。微信沙盒登录后用 `scripts/agent.sh`（即 `TWIN_PROFILE=agent scripts/twin.sh`）启停小号的桥、控制台和浏览器容器，不用 systemd。
+**让 Twin 用沙盒账号**：本机 `profiles/sandbox-agent/config.toml` 绑定 `sandbox:agent`，可以直接使用主号 `[agent].persona` 的口吻。小号有自己的数据目录和控制台，配置和消息库都位于 `profiles/sandbox-agent/`。用 `scripts/agent.sh`（即 `TWIN_PROFILE=agent scripts/twin.sh`）一键启停：它从 profile 的 `[wechat] instance` 读出沙盒名，连同桥、控制台和容器一起检查、补启动，不用 systemd。`stop` 不停沙盒微信（重新启动要重新登录），要停用 `stop wechat`；`instance = "host"` 时脚本不碰主机微信。
 
 ```sh
-scripts/agent.sh start            # 桥 8768 + 控制台 3001 + 浏览器容器 8771
+scripts/agent.sh start            # 沙盒微信 + 桥 8768 + 控制台 3001 + 浏览器容器 8771（缺哪个补哪个）
 scripts/agent.sh restart bridge   # 只重启桥（会等正在发的回复说完）
+scripts/agent.sh restart wechat   # 重启沙盒微信
 scripts/agent.sh status | logs | stop
 ```
 
