@@ -880,7 +880,8 @@ class WeChatNative:
             "set auto-solib-add off", "set print thread-events off", "set sysroot /",
             "set unwindonsignal on", "set language c", f"file {WECHAT_EXE}",
             f"attach {pid}", "thread 1", f"source {support}",
-            "python", "try:", f"    {entry}({config!r})", "except Exception as error:",
+            "python", "try:", "    wait_for_idle()", f"    {entry}({config!r})",
+            "except Exception as error:",
             '    print("NATIVE_ABORT " + str(error), flush=True)', "end", "detach", "quit",
         ]
         with tempfile.TemporaryDirectory() as directory:

@@ -1,8 +1,43 @@
 """Run one verified draft or click test on the main thread of the pinned client build."""
 
 import struct
+import time
 
 import gdb
+
+# poll, select, epoll_wait, pselect6, ppoll, epoll_pwait, epoll_pwait2: the event loop's wait.
+IDLE_SYSCALLS = {7, 23, 232, 270, 271, 281, 441}
+
+
+def main_thread_idle():
+    """Thread 1 is parked in its event loop's wait, not halfway through its own work.
+
+    Calling into Qt from any other stop point re-enters code the main thread is
+    still inside (a model update, a paint, a slot for the message that just
+    arrived); when it resumes it walks freed or rebuilt objects and WeChat
+    segfaults a moment later.
+    """
+    gdb.execute('thread 1', to_string=True)
+    pc = int(gdb.parse_and_eval('$pc'))
+    number = int(gdb.parse_and_eval('$orig_rax'))
+    try:
+        before = gdb.selected_inferior().read_memory(pc - 2, 2).tobytes()
+    except gdb.MemoryError:
+        return False
+    return before == b'\x0f\x05' and number in IDLE_SYSCALLS      # stopped right after `syscall`
+
+
+def wait_for_idle(attempts=50, pause=0.1):
+    """Re-attach until the main thread is idle; nothing has been called before this returns."""
+    pid = gdb.selected_inferior().pid
+    for _ in range(attempts):
+        if main_thread_idle():
+            return
+        gdb.execute('detach', to_string=True)
+        time.sleep(pause)
+        gdb.execute(f'attach {pid}', to_string=True)
+    gdb.execute('thread 1', to_string=True)
+    raise RuntimeError('WeChat main thread stayed busy; nothing was called')
 
 
 def search_field(config):

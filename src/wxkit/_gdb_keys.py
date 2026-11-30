@@ -66,6 +66,7 @@ def key_trap(config_path):
 
     Derive(f'*{base + 0x89C14D2:#x}', internal=True)
     if config.get('click'):
+        wait_for_idle()          # the breakpoint is re-inserted on every re-attach
         click_button({'base': base, **config['click']})
     open(os.path.join(folder, 'armed.json'), 'w').write('{}')
     print('NATIVE_TRAP_ARMED', flush=True)
@@ -81,12 +82,15 @@ def key_trap(config_path):
             return
         if not isinstance(last.get('event'), gdb.SignalEvent):
             continue
+        idle = main_thread_idle()
         for request in sorted(f for f in os.listdir(folder) if f.startswith('req-')):
             path = os.path.join(folder, request)
             try:
                 job = json.load(open(path))
             except (OSError, ValueError):
                 continue
+            if job.get('op') == 'click' and not idle:
+                continue         # stopped mid-work: the requester's next SIGINT nudge retries it
             os.unlink(path)
             reply = {'ok': True}
             if job['op'] == 'stop':
