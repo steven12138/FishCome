@@ -59,7 +59,8 @@ class Vision:
     def candidates(self) -> list[tuple[str, str]]:
         """(backend, model) pairs that can look at a picture, primary first."""
         llm = self.cfg.llm
-        found = [(llm.backend, llm.selected_model)]
+        backend, _, embedded = str(llm.backend).partition(":")     # the console saves "service:model"
+        found = [(backend, embedded or llm.selected_model)]
         for entry in llm.fallback:
             name, _, model = str(entry).partition(":")
             found.append((name.strip(), model.strip()))

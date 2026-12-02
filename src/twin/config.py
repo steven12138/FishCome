@@ -55,6 +55,8 @@ class LLMConfig:
     focus_effort: str = "low"     # GPT reasoning for the planner, independent of the writer
     writer_backend: str = ""      # the words that go out: "deepseek" / "codex_http", or "" = same as focus_backend
     draw_model: str = ""          # draw_meme on the subscription; empty = focus_model
+    # What the owner changed about the built-in services (llm/services.py): {deepseek: {api_key, models}, ...}.
+    services: dict = field(default_factory=dict)
     # OpenAI-compatible services the owner added in the console: [{name, base_url, api_key, models: [...]}].
     # A role (backend / focus_backend / writer_backend / fallback) then names "name" or "name:model".
     providers: list[dict] = field(default_factory=list)
@@ -212,7 +214,11 @@ class Config:
         return d
 
     def secret(self, name: str) -> str | None:
-        return os.environ.get(name) or self.env.get(name)
+        """Environment, then .env, then a key saved in the console for a built-in service."""
+        found = os.environ.get(name) or self.env.get(name)
+        if not found and name == "DEEPSEEK_API_KEY":
+            found = str((self.llm.services or {}).get("deepseek", {}).get("api_key") or "") or None
+        return found
 
 
 def _fill(obj: Any, values: dict[str, Any]) -> Any:

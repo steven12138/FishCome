@@ -18,9 +18,9 @@ from typing import Any
 import tomli_w
 
 from .config import Config
+from .llm import services
 
 BACKENDS = ["deepseek", "codex_http", "codex_oauth", "codex_cli", "claude_cli", "anthropic", "openai_compat", "echo"]
-BACKEND_LABELS = {"deepseek": "DeepSeek API", "codex_http": "ChatGPT 订阅（Codex 登录，HTTP 直连）", "codex_oauth": "OpenAI（Codex / ChatGPT 登录）"}
 RHYTHM_DEFAULTS = {"quiet": 2.5, "active": 4.5, "cap": 10, "mentioned": 1, "followup": 4,
                    "latency": 1.5, "max_latency": 60, "max_gap": 5, "chars_per_second": 5}
 
@@ -147,18 +147,14 @@ SCHEMA: tuple[Section, ...] = (
     )),
     Section("llm", "谁来干什么", (
         Field("focus_backend", "model", "主循环（思考、工具、读网页、记忆）",
-              "codex_http：ChatGPT 订阅（不额外花钱，出错自动切回 DeepSeek）；deepseek：按量付费；也可以选你在上面加的服务。保存后下一次调用就换。"),
+              "选上面列表里的服务和模型。选的服务出错时自动换 DeepSeek（有密钥时）。保存后下一次调用就换。"),
         Field("writer_backend", "model", "写回复（说出口的话）", "留空 = 和主循环同一个。"),
         Field("backend", "model", "后台（日常活动、主动找人、空闲探索、看图）"),
         Field("fallback", "lines", "后台的备用（一行一个）",
-              "后台出错（余额不足、密钥失效、超时）时依次换用，写法同上，比如 deepseek:deepseek-flash 或 我的服务:模型名"),
+              "后台出错（余额不足、密钥失效、超时）时依次换用，写法 服务:模型，比如 deepseek:deepseek-flash"),
+        Field("focus_effort", "select", "GPT 思考强度", "主循环用 ChatGPT 订阅时的思考强度。", options=("low", "medium", "high")),
+        Field("draw_model", "str", "画图模型（ChatGPT 订阅）", "留空用订阅的默认模型。"),
     ), page="models"),
-    Section("llm_models", "内置服务的模型", (
-        Field("deepseek_model", "str", "DeepSeek 模型", "V4.1 Flash 填 deepseek-flash。"),
-        Field("focus_model", "str", "ChatGPT 订阅模型", "主循环或写回复走 codex_http 时用；留空用 gpt-5.6-luna。"),
-        Field("focus_effort", "select", "GPT 思考强度", "只用于主循环的 GPT 思考。", options=("low", "medium", "high")),
-        Field("draw_model", "str", "画图模型（GPT 订阅）", "留空用上面的订阅模型。"),
-    ), page="models", target="llm"),
     Section("llm_advanced", "模型（旧字段）", (
         Field("codex_model", "str", "Codex OAuth 模型", "留空用 Codex CLI 默认模型。"),
         Field("model", "str", "后台模型名（旧）", "后台选内置的 codex_cli / claude_cli 等时用。"),
@@ -225,8 +221,13 @@ def describe(cfg: Config) -> dict:
     for section in SCHEMA:
         fields = []
         for f in section.fields:
+            value = _current(cfg, section.section, f.key)
+            if f.kind == "model" or (section.section, f.key) == ("llm", "fallback"):
+                role = {"backend": "backend", "fallback": "fallback"}.get(f.key, "focus")
+                value = ([services.explicit(cfg, v, role) for v in value] if isinstance(value, list)
+                         else services.explicit(cfg, value, role))
             item = {"key": f.key, "kind": f.kind, "label": f.label, "help": f.help,
-                    "value": _current(cfg, section.section, f.key), "restart": f.restart}
+                    "value": value, "restart": f.restart}
             if f.options:
                 item["options"] = list(f.options)
             if f.kind == "model":
@@ -241,11 +242,13 @@ def describe(cfg: Config) -> dict:
         sections.append({"id": section.id, "title": section.title, "help": section.help,
                          "wide": section.wide, "fields": fields, "page": section.page,
                          "target": section.section})
-    llm = cfg.llm
-    needed = {"deepseek": "DEEPSEEK_API_KEY", "openai_compat": llm.api_key_env,
-              "anthropic": "ANTHROPIC_API_KEY"}.get(llm.backend)
+    problems = []
+    for role, value in (("主循环", cfg.llm.focus_backend), ("写回复", cfg.llm.writer_backend), ("后台", cfg.llm.backend)):
+        ok, why = services.ready(cfg, value) if value else (True, "")
+        if not ok:
+            problems.append(f"{role}选的 {services.label(cfg, value)}：{why}")
     return {"sections": sections, "pages": [{"id": i, "title": t} for i, t in PAGES],
-            "secrets": {"llm": bool(cfg.secret(needed)) if needed else None}}
+            "secrets": {"llm": not problems}, "problems": problems}
 
 
 def backend_names(cfg: Config | None) -> list[str]:
@@ -254,23 +257,8 @@ def backend_names(cfg: Config | None) -> list[str]:
 
 
 def model_choices(cfg: Config, allow_same: bool = False) -> list[tuple[str, str]]:
-    """What a model role can be set to: the built-in services, then every model of every provider
-    the owner added (as "provider:model")."""
-    out = [("", "同主循环")] if allow_same else []
-    out += [("deepseek", "DeepSeek API"), ("codex_http", "ChatGPT 订阅（Codex 登录）")]
-    for p in getattr(cfg.llm, "providers", None) or []:
-        if not isinstance(p, dict) or not p.get("name"):
-            continue
-        models = [m for m in p.get("models") or [] if m]
-        if not models:
-            out.append((p["name"], f"{p['name']}（没填模型）"))
-        out += [(f"{p['name']}:{m}", f"{p['name']} · {m}") for m in models]
-    out += [(b, BACKEND_LABELS.get(b, b)) for b in BACKENDS if b not in ("deepseek", "codex_http")]
-    current = [cfg.llm.focus_backend, cfg.llm.writer_backend, cfg.llm.backend]
-    for value in current:         # whatever is set now stays selectable, even if it's unusual
-        if value and value not in dict(out):
-            out.append((value, value))
-    return out
+    """What a model role can be set to: every model of every service (llm/services.py)."""
+    return services.choices(cfg, allow_same)
 
 
 def _coerce(f: Field, raw: Any, backends: list[str] | None = None) -> Any:

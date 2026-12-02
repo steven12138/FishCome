@@ -631,59 +631,75 @@ class Bridge:
 
     # -- OpenAI-compatible services the owner adds in the console -----------------------------------
     def _providers_view(self) -> dict:
-        out = []
-        for p in self.cfg.llm.providers or []:
-            if not isinstance(p, dict):
-                continue
-            key = str(p.get("api_key") or "")
-            out.append({"name": p.get("name", ""), "base_url": p.get("base_url", ""), "models": p.get("models") or [],
-                        "has_key": bool(key or (p.get("api_key_env") and self.cfg.secret(p["api_key_env"]))),
-                        "key_tail": key[-4:] if len(key) >= 8 else ""})
-        used = {"主循环": self.cfg.llm.focus_backend, "写回复": self.cfg.llm.writer_backend,
-                "后台": self.cfg.llm.backend}
-        return {"providers": out, "used": used, "fallback": list(self.cfg.llm.fallback)}
+        from .llm import services
+        used = {"主循环": services.explicit(self.cfg, self.cfg.llm.focus_backend),
+                "写回复": services.explicit(self.cfg, self.cfg.llm.writer_backend),
+                "后台": services.explicit(self.cfg, self.cfg.llm.backend, "backend")}
+        return {"providers": services.view(self.cfg), "used": used,
+                "fallback": [services.explicit(self.cfg, v, "fallback") for v in self.cfg.llm.fallback]}
 
     async def api_providers(self):
         return self._providers_view()
 
     async def api_providers_set(self, request: Request):
-        """{providers: [{name, base_url, api_key?, models}]} replaces the list. A missing/empty api_key
-        keeps the key that service (or `previous_name`) had, so the console never needs to see keys."""
+        """{providers: [...]} — the whole list, built-ins included. Built-ins keep their name and only
+        change models (and DeepSeek's key); custom ones are {name, base_url, api_key?, models}. A
+        missing/empty api_key keeps the saved one, so the console never needs to see keys."""
+        from .llm import services
         async def act(body):
             items = body.get("providers")
             if not isinstance(items, list):
                 raise ValueError("providers 要是列表")
             old = {p.get("name"): p for p in self.cfg.llm.providers or [] if isinstance(p, dict)}
-            builtin = set(settings.BACKENDS)
-            clean, names = [], set()
+            reserved = set(settings.BACKENDS)
+            clean, names, builtin = [], set(), dict(self.cfg.llm.services or {})
+            offered: dict[str, list[str]] = {}
             for item in items:
                 if not isinstance(item, dict):
                     raise ValueError("每个服务要是一个对象")
                 name = str(item.get("name") or "").strip()
+                models = list(dict.fromkeys(str(m).strip() for m in item.get("models") or [] if str(m).strip()))
+                key = str(item.get("api_key") or "").strip()
+                if name in services.BUILTIN:
+                    entry = dict(builtin.get(name) or {})
+                    entry["models"] = models
+                    if key and services.BUILTIN[name].get("key_env"):
+                        entry["api_key"] = key
+                    builtin[name] = entry
+                    offered[name] = models or services.models(self.cfg, name)
+                    continue
                 if not re.fullmatch(r"[\w\-.\u4e00-\u9fff]{1,40}", name):
                     raise ValueError(f"服务名 {name!r} 只能用字母、数字、中文、- _ .（不能有冒号和空格）")
-                if name in builtin or name in names:
+                if name in reserved or name in names:
                     raise ValueError(f"服务名 {name!r} 和内置的或别的服务重名了")
                 url = str(item.get("base_url") or "").strip().rstrip("/")
                 if not re.match(r"^https?://", url):
                     raise ValueError(f"{name} 的地址要以 http:// 或 https:// 开头（一般以 /v1 结尾）")
-                models = [str(m).strip() for m in item.get("models") or [] if str(m).strip()]
-                key = str(item.get("api_key") or "").strip()
                 if not key:
                     before = old.get(str(item.get("previous_name") or name)) or {}
                     key = str(before.get("api_key") or "")
-                entry = {"name": name, "base_url": url, "models": list(dict.fromkeys(models))}
+                entry = {"name": name, "base_url": url, "models": models}
                 if key:
                     entry["api_key"] = key
                 clean.append(entry)
                 names.add(name)
-            gone = set(old) - names
-            in_use = [v for v in (self.cfg.llm.focus_backend, self.cfg.llm.writer_backend, self.cfg.llm.backend,
-                                  *self.cfg.llm.fallback) if v and v.partition(":")[0] in gone]
-            if in_use:
-                raise ValueError(f"还在用的服务不能删：{'、'.join(in_use)}（先在「谁来干什么」里换掉）")
-            settings.persist(self.cfg.root, {"llm": {"providers": clean}})
-            self.cfg.llm.providers = clean
+                offered[name] = models
+            # Nothing a role still points at may disappear: the service, or the model it names.
+            gone = []
+            for value in services.in_use(self.cfg):
+                service, _, model = value.partition(":")
+                if service in old and service not in names:
+                    gone.append(value)
+                elif service in offered and model and offered[service] and model not in offered[service]:
+                    gone.append(value)
+            if gone:
+                raise ValueError(f"还在用的不能删：{'、'.join(gone)}（先在「谁来干什么」里换掉）")
+            values = {"providers": clean, "services": builtin}
+            if offered.get("deepseek"):
+                values["deepseek_model"] = offered["deepseek"][0]    # DeepSeek as the automatic fallback
+            settings.persist(self.cfg.root, {"llm": values})
+            self.cfg.llm.providers, self.cfg.llm.services = clean, builtin
+            self.cfg.llm.deepseek_model = values.get("deepseek_model", self.cfg.llm.deepseek_model)
             self.hub.agent.llm = build_llm(self.cfg)
             if getattr(self.hub, "focus", None) is not None:
                 self.hub.focus.reload_models()
@@ -691,12 +707,20 @@ class Bridge:
         return await self._control(request, act)
 
     async def api_providers_test(self, request: Request):
-        """{name} or {base_url, api_key}: list the service's models (GET /models)."""
+        """{name} or {base_url, api_key}: list the service's models (GET /models). Built-ins without
+        a model list (subscription, CLIs) report whether they can answer."""
+        from .llm import services
         async def act(body):
             name = str(body.get("name") or "")
+            spec = services.BUILTIN.get(name)
+            if spec and spec["kind"] != "api":
+                ok, why = services.status(self.cfg, name)
+                if not ok:
+                    raise ValueError(why)
+                return {"models": [], "note": "可以用"}
             saved = next((p for p in self.cfg.llm.providers or [] if isinstance(p, dict) and p.get("name") == name), {})
-            url = str(body.get("base_url") or saved.get("base_url") or "").rstrip("/")
-            key = str(body.get("api_key") or saved.get("api_key") or "")
+            url = str(body.get("base_url") or saved.get("base_url") or (spec or {}).get("base_url") or "").rstrip("/")
+            key = str(body.get("api_key") or saved.get("api_key") or (self.cfg.secret(spec["key_env"]) if spec else "") or "")
             if not re.match(r"^https?://", url):
                 raise ValueError("地址要以 http:// 或 https:// 开头")
             async with httpx.AsyncClient(timeout=15) as client:

@@ -49,69 +49,48 @@ CHAT_TOOLS = {"browse", "chat_history", "list_chats", "open_chat", "search_messa
 
 
 def _flash(cfg, fallback):
-    """Tool calling and writing: deepseek-flash, or the ChatGPT subscription (codex_http) with
-    deepseek-flash behind it when the subscription errors or runs out."""
-    from ..llm import _backend
+    """Tool calling and writing: the service picked for the main loop ("service:model"), with
+    DeepSeek behind it when that errors or runs out. A service that can't answer at all (no key,
+    not logged in, no CLI) is skipped up front."""
+    from ..llm import _backend, services
+    from ..llm.fallback import FallbackLLM
     deepseek = (_backend(cfg, "deepseek", cfg.llm.deepseek_model or "deepseek-flash", "none")
                 if cfg.secret("DEEPSEEK_API_KEY") else None)
-    choice = str(getattr(cfg.llm, "focus_backend", "deepseek") or "deepseek")
-    if choice not in ("deepseek", "codex_http"):
-        # Another service (one the owner added, or "deepseek:<model>"): DeepSeek stays behind it.
-        try:
-            primary = _backend(cfg, choice, "", cfg.llm.focus_effort)
-        except Exception as error:
-            log.warning("focus_backend=%s unusable (%s); using deepseek", choice, error)
-            return deepseek or fallback
-        if deepseek is None or primary.name == deepseek.name:
-            return primary
-        from ..llm.fallback import FallbackLLM
-        return FallbackLLM([primary, deepseek])
-    if choice == "codex_http":
-        from ..llm import codex_http
-        if codex_http.available():
-            codex = _backend(cfg, "codex_http", cfg.llm.focus_model or cfg.llm.model or "gpt-5.6-luna",
-                             cfg.llm.focus_effort)
-            if deepseek is None:
-                return codex
-            from ..llm.fallback import FallbackLLM
-            return FallbackLLM([codex, deepseek])
-        log.warning("focus_backend=codex_http but Codex is not logged in; using deepseek")
-    return deepseek or fallback
+    choice = services.explicit(cfg, getattr(cfg.llm, "focus_backend", "") or "deepseek")
+    ok, why = services.ready(cfg, choice)
+    if not ok:
+        log.warning("focus_backend=%s unusable (%s); using deepseek", choice, why)
+        return deepseek or fallback
+    try:
+        primary = _backend(cfg, choice, "", cfg.llm.focus_effort)
+    except Exception as error:
+        log.warning("focus_backend=%s unusable (%s); using deepseek", choice, error)
+        return deepseek or fallback
+    if deepseek is None or primary.name == deepseek.name:
+        return primary
+    return FallbackLLM([primary, deepseek])
 
 
 def _writer(cfg, mind):
-    """What writes the words that go out. "deepseek" keeps the voice on deepseek-flash even
-    when thinking runs on the subscription; "codex_http" writes on the subscription even when
-    thinking runs on DeepSeek; "" (or no key / no login) = the same model as thinking."""
-    choice = getattr(cfg.llm, "writer_backend", "")
-    if choice and choice not in ("deepseek", "codex_http"):
-        from ..llm import _backend
-        from ..llm.fallback import FallbackLLM
-        try:
-            primary = _backend(cfg, choice, "", "none")
-        except Exception as error:
-            log.warning("writer_backend=%s unusable (%s); writing with the main loop's model", choice, error)
-            return getattr(mind, "llm", mind)
-        inner = getattr(mind, "llm", mind)
-        backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != primary.name]
-        return FallbackLLM([primary, *backends]) if backends else primary
-    if choice == "codex_http":
-        from ..llm import codex_http, _backend
-        if codex_http.available():
-            codex = _backend(cfg, "codex_http", cfg.llm.focus_model or cfg.llm.model or "gpt-5.6-luna", "low")
-            from ..llm.fallback import FallbackLLM
-            inner = getattr(mind, "llm", mind)
-            backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != codex.name]
-            return FallbackLLM([codex, *backends]) if backends else codex
-        log.warning("writer_backend=codex_http but Codex is not logged in; writing with the main loop's model")
-    if choice == "deepseek" and cfg.secret("DEEPSEEK_API_KEY"):
-        from ..llm import _backend
-        deepseek = _backend(cfg, "deepseek", cfg.llm.deepseek_model or "deepseek-flash", "none")
-        from ..llm.fallback import FallbackLLM
-        inner = getattr(mind, "llm", mind)          # unwrap the meter
-        backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != deepseek.name]
-        return FallbackLLM([deepseek, *backends]) if backends else deepseek
-    return getattr(mind, "llm", mind)
+    """What writes the words that go out: its own service ("service:model"), with the main loop's
+    models behind it; "" (or a service that can't answer) = the same model as thinking."""
+    from ..llm import _backend, services
+    from ..llm.fallback import FallbackLLM
+    inner = getattr(mind, "llm", mind)          # unwrap the meter
+    choice = services.explicit(cfg, getattr(cfg.llm, "writer_backend", ""))
+    if not choice:
+        return inner
+    ok, why = services.ready(cfg, choice)
+    if not ok:
+        log.warning("writer_backend=%s unusable (%s); writing with the main loop's model", choice, why)
+        return inner
+    try:
+        primary = _backend(cfg, choice, "", "none")
+    except Exception as error:
+        log.warning("writer_backend=%s unusable (%s); writing with the main loop's model", choice, error)
+        return inner
+    backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != primary.name]
+    return FallbackLLM([primary, *backends]) if backends else primary
 
 
 class FocusLoop:

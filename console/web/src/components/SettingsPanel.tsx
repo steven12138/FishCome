@@ -1,5 +1,5 @@
 // Twin's settings, one page per topic (the bridge says which block goes on which page), plus the
-// list of OpenAI-compatible services on the 「模型与 API」 page.
+// model services (built-in + OpenAI-compatible) on the 「模型与 API」 page.
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { twin, twinBase, refreshTwin, type TwinField, type TwinSettings, type TwinProvider } from '../lib/twin';
@@ -111,7 +111,7 @@ export default function SettingsPanel() {
 		try {
 			const r = await twin.testProvider({ name: p.previous_name, base_url: p.base_url, api_key: p.api_key || undefined });
 			patchProvider(i, { fetched: r.models }, false);
-			toast.success(`连上了，有 ${r.models.length} 个模型；点下面的模型名加进去`);
+			toast.success(r.note ?? `连上了，有 ${r.models.length} 个模型；点下面的模型名加进去`);
 		} catch (e) {
 			toast.error(`连不上：${errText(e)}`);
 		} finally {
@@ -197,11 +197,11 @@ export default function SettingsPanel() {
 						<>
 							<section className={card}>
 								<div className="mb-1 flex items-center gap-2">
-									<h3 className="text-base font-medium">API 服务</h3>
-									<span className="text-xs text-base-400">OpenAI 兼容的 /chat/completions 都行</span>
+									<h3 className="text-base font-medium">模型服务</h3>
+									<span className="text-xs text-base-400">内置的四个 + 你加的 OpenAI 兼容服务</span>
 								</div>
 								<div className="mb-4 text-xs text-base-500">
-									内置：DeepSeek（密钥在 .env 的 DEEPSEEK_API_KEY）、ChatGPT 订阅（本机 Codex 登录）。在这里加的服务，下面每个角色都能选。
+									每个服务列出它的模型；下面「谁来干什么」从这些模型里选。绿点 = 现在能用。
 								</div>
 								<div className="flex flex-col gap-3">
 									{providers.length ? (
@@ -210,36 +210,55 @@ export default function SettingsPanel() {
 											return (
 												<div key={i} className="rounded-xl border border-base-200 dark:border-base-800">
 													<button className="flex w-full items-center gap-3 px-4 py-3 text-left" onClick={() => patchProvider(i, { open: !p.open }, false)}>
-														<span className="font-medium">{p.name || '（没起名）'}</span>
-														<span className="truncate text-xs text-base-400">{p.base_url}</span>
-														<span className={`ml-auto shrink-0 text-xs ${p.has_key || p.api_key ? 'text-emerald-600' : 'text-base-400'}`}>
-															{p.api_key ? '新密钥' : p.has_key ? `密钥 ••••${p.key_tail}` : '没密钥'} · {modelCount} 个模型
+														<span
+															className={`h-2.5 w-2.5 shrink-0 rounded-full ${p.ready === false ? 'bg-amber-400' : 'bg-emerald-500'}`}
+															title={p.note || '能用'}
+														></span>
+														<span className="font-medium">{p.label || p.name || '（没起名）'}</span>
+														{p.builtin && <span className="rounded bg-base-100 px-1.5 text-[11px] text-base-500 dark:bg-base-850">内置</span>}
+														<span className="truncate text-xs text-base-400">{p.ready === false ? p.note : p.base_url}</span>
+														<span className="ml-auto shrink-0 text-xs text-base-400">
+															{p.kind === 'cli' || p.kind === 'login'
+																? ''
+																: `${p.api_key ? '新密钥' : p.has_key ? (p.key_source === 'env' ? '密钥在 .env' : `密钥 ••••${p.key_tail}`) : '没密钥'} · `}
+															{modelCount || (p.kind === 'cli' ? '默认' : 0)} 个模型
 														</span>
 														<span className={`text-base-400 transition ${p.open ? 'rotate-90' : ''}`}>›</span>
 													</button>
 													{p.open && (
 														<div className="grid gap-3 border-t border-base-100 p-4 sm:grid-cols-2 dark:border-base-800">
-															<label className="flex flex-col gap-1">
-																<span className="text-xs text-base-500">名字（选模型时显示，别用冒号）</span>
-																<input className={inputCls} value={p.name} onChange={(e) => patchProvider(i, { name: e.currentTarget.value })} />
-															</label>
-															<label className="flex flex-col gap-1">
-																<span className="text-xs text-base-500">地址（一般以 /v1 结尾）</span>
-																<input className={inputCls} value={p.base_url} onChange={(e) => patchProvider(i, { base_url: e.currentTarget.value })} />
-															</label>
+															{p.builtin ? (
+																p.hint && <div className="text-xs text-base-500 sm:col-span-2">{p.hint}</div>
+															) : (
+																<>
+																	<label className="flex flex-col gap-1">
+																		<span className="text-xs text-base-500">名字（选模型时显示，别用冒号）</span>
+																		<input className={inputCls} value={p.name} onChange={(e) => patchProvider(i, { name: e.currentTarget.value })} />
+																	</label>
+																	<label className="flex flex-col gap-1">
+																		<span className="text-xs text-base-500">地址（一般以 /v1 结尾）</span>
+																		<input className={inputCls} value={p.base_url} onChange={(e) => patchProvider(i, { base_url: e.currentTarget.value })} />
+																	</label>
+																</>
+															)}
+															{(p.kind === 'api' || p.kind === 'openai') &&
+																(p.key_source === 'env' ? (
+																	<div className="text-xs text-base-500 sm:col-span-2">密钥来自 .env / 环境变量（{p.key_env}），要换就改那里。</div>
+																) : (
+																	<label className="flex flex-col gap-1 sm:col-span-2">
+																		<span className="text-xs text-base-500">API Key{p.has_key ? '（留空就用已保存的）' : ''}</span>
+																		<input
+																			type="password"
+																			autoComplete="off"
+																			className={inputCls}
+																			placeholder={p.has_key ? `已保存 ••••${p.key_tail}` : 'sk-…'}
+																			value={p.api_key ?? ''}
+																			onChange={(e) => patchProvider(i, { api_key: e.currentTarget.value })}
+																		/>
+																	</label>
+																))}
 															<label className="flex flex-col gap-1 sm:col-span-2">
-																<span className="text-xs text-base-500">API Key{p.has_key ? '（留空就用已保存的）' : ''}</span>
-																<input
-																	type="password"
-																	autoComplete="off"
-																	className={inputCls}
-																	placeholder={p.has_key ? `已保存 ••••${p.key_tail}` : 'sk-…'}
-																	value={p.api_key ?? ''}
-																	onChange={(e) => patchProvider(i, { api_key: e.currentTarget.value })}
-																/>
-															</label>
-															<label className="flex flex-col gap-1 sm:col-span-2">
-																<span className="text-xs text-base-500">模型（一行一个）</span>
+																<span className="text-xs text-base-500">模型（一行一个{p.kind === 'cli' ? '；留空 = CLI 默认模型' : ''}）</span>
 																<textarea rows={3} className={areaCls} value={p.modelsText} onChange={(e) => patchProvider(i, { modelsText: e.currentTarget.value })}></textarea>
 															</label>
 															{!!p.fetched?.length && (
@@ -264,14 +283,16 @@ export default function SettingsPanel() {
 																	disabled={testing[i]}
 																	onClick={() => testProvider(i)}
 																>
-																	{testing[i] ? '连接中…' : '测试连接 / 拉模型列表'}
+																	{testing[i] ? '检查中…' : p.kind === 'cli' || p.kind === 'login' ? '检查能不能用' : '测试连接 / 拉模型列表'}
 																</button>
-																<button
-																	className="ml-auto h-10 rounded-lg border border-red-200 px-4 text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:hover:bg-red-900/20"
-																	onClick={() => removeProvider(i)}
-																>
-																	删除
-																</button>
+																{!p.builtin && (
+																	<button
+																		className="ml-auto h-10 rounded-lg border border-red-200 px-4 text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:hover:bg-red-900/20"
+																		onClick={() => removeProvider(i)}
+																	>
+																		删除
+																	</button>
+																)}
 															</div>
 														</div>
 													)}
@@ -279,11 +300,11 @@ export default function SettingsPanel() {
 											);
 										})
 									) : (
-										<div className="rounded-xl border border-dashed border-base-200 px-4 py-6 text-center text-base-400 dark:border-base-800">还没加别的服务</div>
+										<div className="rounded-xl border border-dashed border-base-200 px-4 py-6 text-center text-base-400 dark:border-base-800">没有服务</div>
 									)}
 								</div>
 								<div className="mt-3 flex flex-wrap items-center gap-2">
-									<span className="text-xs text-base-500">添加：</span>
+									<span className="text-xs text-base-500">添加 OpenAI 兼容服务：</span>
 									{PRESETS.map((preset) => (
 										<button
 											key={preset.label}
@@ -416,7 +437,12 @@ export default function SettingsPanel() {
 								<span className="text-xs text-base-400">改动在：{[...changedPages].map((p) => pages.find((x) => x.id === p)?.title).join('、')}</span>
 							</>
 						)}
-						{info.secrets.llm === false && <span className="ml-auto text-xs text-red-500">模型密钥没配置</span>}
+						{!!info.problems?.length && (
+							<button className="ml-auto truncate text-xs text-red-500 hover:underline" title={info.problems.join('\n')} onClick={() => setPage('models')}>
+								{info.problems[0]}
+								{info.problems.length > 1 ? ` 等 ${info.problems.length} 处` : ''}
+							</button>
+						)}
 					</div>
 				</div>
 			</div>

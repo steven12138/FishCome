@@ -206,7 +206,7 @@ export const twin = {
 	providers: () => call<{ providers: TwinProvider[]; used: Record<string, string>; fallback: string[] }>('/api/llm/providers'),
 	saveProviders: (providers: Record<string, unknown>[]) => call('/api/llm/providers', { providers }),
 	testProvider: (body: { name?: string; base_url?: string; api_key?: string }) =>
-		call<{ models: string[] }>('/api/llm/providers/test', body),
+		call<{ models: string[]; note?: string }>('/api/llm/providers/test', body),
 	wechat: () => call<TwinWeChat>('/api/wechat/sandbox'),
 	wechatAction: (body: { action?: string; config?: Record<string, unknown> }) =>
 		call<TwinWeChat>('/api/wechat/sandbox', body),
@@ -244,6 +244,14 @@ export type TwinProvider = {
 	models: string[];
 	has_key: boolean;
 	key_tail: string;
+	builtin?: boolean;
+	label?: string;
+	kind?: 'api' | 'login' | 'cli' | 'openai';
+	hint?: string;
+	ready?: boolean;
+	note?: string;
+	key_source?: '' | 'env' | 'console';
+	key_env?: string;
 };
 
 export type TwinWeChat = {
@@ -342,6 +350,7 @@ export type TwinSettings = {
 	sections: { id: string; title: string; help: string; wide: boolean; fields: TwinField[]; page: string; target: string }[];
 	pages: { id: string; title: string }[];
 	secrets: { llm: boolean | null };
+	problems?: string[];
 	models?: TwinModelRow[];
 };
 
