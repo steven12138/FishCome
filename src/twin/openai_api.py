@@ -218,7 +218,12 @@ class Bridge:
     def __init__(self, cfg: Config, store: Store, hub: Hub):
         self.cfg, self.store, self.hub = cfg, store, hub
         self.created = time.time()
+        self._vnc = None
+        self._vnc_deadline = 0.0
+        self._vnc_lock = asyncio.Lock()
+        self._vnc_expiry = None
         self.app = FastAPI(title="Twin OpenAI bridge", version="0.2")
+        self.app.router.add_event_handler("shutdown", self._stop_vnc)
         self.app.get("/health")(self.health)
         self.app.get("/v1/models")(self.models)
         self.app.post("/v1/chat/completions")(self.chat)
@@ -712,6 +717,9 @@ class Bridge:
         from wxkit.qr import login_qr
         box = self._sandbox()
         status = box.status()
+        active = self._vnc is not None and all(proc.poll() is None for proc in self._vnc.procs)
+        status["vnc_port"] = self._vnc.vnc_port if active else 0
+        status["novnc_port"] = self._vnc.novnc_port if active else 0
         config = box.config()
         login = {"status": "not_running"}
         if status["running"]:
@@ -737,8 +745,52 @@ class Bridge:
         except ValueError as error:
             return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
 
+    async def _stop_vnc(self):
+        async with self._vnc_lock:
+            if self._vnc_expiry is not None:
+                if self._vnc_expiry is not asyncio.current_task():
+                    self._vnc_expiry.cancel()
+                self._vnc_expiry = None
+            if self._vnc is not None:
+                await asyncio.to_thread(self._vnc.stop_vnc)
+                self._vnc = None
+            self._vnc_deadline = 0.0
+
+    async def _expire_vnc(self):
+        while self._vnc is not None:
+            await asyncio.sleep(10)
+            if time.monotonic() >= self._vnc_deadline:
+                await self._stop_vnc()
+                return
+
+    async def _start_vnc(self, box):
+        from wxkit.launcher import VirtualScreen
+        async with self._vnc_lock:
+            if self._vnc is not None and any(proc.poll() is not None for proc in self._vnc.procs):
+                await asyncio.to_thread(self._vnc.stop_vnc)
+                self._vnc = None
+            if self._vnc is None:
+                status = await asyncio.to_thread(box.status)
+                if not status["running"] or status["display"] != "virtual" or not status["x_display"]:
+                    raise ValueError("微信没有在虚拟屏幕运行")
+                config = box.config()
+                if not config.vnc_port or not config.novnc_port:
+                    raise ValueError("请先在启动设置中填写 VNC 和 noVNC 端口")
+                screen = VirtualScreen(config.screen, config.vnc_port, config.novnc_port, config.vnc_listen)
+                screen.number = int(status["x_display"].lstrip(":"))
+                try:
+                    await asyncio.to_thread(screen.start_vnc)
+                except Exception:
+                    await asyncio.to_thread(screen.stop_vnc)
+                    raise
+                self._vnc = screen
+                if self._vnc_expiry is not None:
+                    self._vnc_expiry.cancel()
+                self._vnc_expiry = asyncio.create_task(self._expire_vnc())
+            self._vnc_deadline = time.monotonic() + 30
+
     async def api_wechat_sandbox_action(self, request: Request):
-        """{action: start|stop|restart|click_login|switch_account} or {config: {...}} (applies on restart)."""
+        """Manage the sandbox and its temporary VNC session."""
         async def act(body):
             box = self._sandbox()
             if isinstance(body.get("config"), dict):
@@ -764,11 +816,22 @@ class Bridge:
             action = body.get("action")
             if action:
                 from wxkit import qr
-                if action == "start":
+                if action == "vnc_start":
+                    await self._start_vnc(box)
+                elif action == "vnc_heartbeat":
+                    if self._vnc is None or any(proc.poll() is not None for proc in self._vnc.procs):
+                        await self._stop_vnc()
+                        raise ValueError("VNC 会话已结束")
+                    self._vnc_deadline = time.monotonic() + 30
+                elif action == "vnc_stop":
+                    await self._stop_vnc()
+                elif action == "start":
                     await asyncio.to_thread(box.start)
                 elif action == "stop":
+                    await self._stop_vnc()
                     await asyncio.to_thread(box.stop)
                 elif action == "restart":
+                    await self._stop_vnc()
                     await asyncio.to_thread(box.stop)
                     await asyncio.to_thread(box.start)
                 elif action == "click_login":
@@ -776,7 +839,7 @@ class Bridge:
                 elif action == "switch_account":
                     await asyncio.to_thread(qr.switch_account, box.instance)
                 else:
-                    raise ValueError("action 只能是 start / stop / restart / click_login / switch_account")
+                    raise ValueError("不支持的微信操作")
             return await asyncio.to_thread(self._sandbox_view)
         return await self._control(request, act)
 

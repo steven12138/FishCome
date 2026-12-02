@@ -1,6 +1,6 @@
 #!/bin/sh
-# Pack the verified WeChat client (4.1.13.29) into one archive that the Debian installer and the
-# container image install from, so neither needs the AUR package or a download of an old version.
+# Pack the verified WeChat client (4.1.13.29) for the Debian installer.
+# The container image instead uses the locally cached official deb and AUR sources.
 #
 #   scripts/pack-wechat.sh [OUT_DIR]          (default: dist/)
 #

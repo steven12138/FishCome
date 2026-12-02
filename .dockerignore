@@ -1,4 +1,4 @@
-# Build context for deploy/Containerfile: code, the shipped profile and the packed client only.
+# Build context for deploy/Containerfile: code, the shipped profile and cached WeChat sources only.
 .git
 .venv
 .env
@@ -14,5 +14,6 @@ scripts/re
 **/__pycache__
 **/node_modules
 dist/*
-!dist/wechat-universal-*.tar.zst
+!dist/wechat-universal-4.1.13.29-x86_64.deb
+!dist/wechat-universal-bwrap.tar.gz
 console/dist

@@ -93,7 +93,7 @@ stop() {
     exit 0
 }
 trap stop TERM INT
-echo "twin: 控制台 http://localhost:8768/ · noVNC http://localhost:6080/vnc.html · 日志 $LOGS"
+echo "twin: 控制台 http://localhost:8768/ · noVNC 在控制台按需开启 · 日志 $LOGS"
 TWIN_WECHAT_INSTANCE="sandbox:$BOX_NAME" TWIN_BROWSER_WS=ws://127.0.0.1:7777/twin TWIN_SEARCH_URL=http://127.0.0.1:8080 \
     python -m twin api --root "$PROFILE" --channel wechat --host 0.0.0.0 --port "${TWIN_BRIDGE_PORT:-8768}" &
 bridge=$!

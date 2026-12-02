@@ -70,7 +70,7 @@ def pick_launcher(choice: str, display: str) -> str:
 
 # -- virtual screen -------------------------------------------------------------------------------
 class VirtualScreen:
-    """Xvfb, plus x11vnc / websockify (noVNC) when asked for. Owned by the sandbox supervisor."""
+    """Xvfb for the sandbox; VNC processes are started only for a console session."""
 
     def __init__(self, size: str = "1280x860", vnc_port: int = 0, novnc_port: int = 0, listen: str = "127.0.0.1"):
         self.size, self.vnc_port, self.novnc_port, self.listen = size, vnc_port, novnc_port, listen
@@ -107,14 +107,11 @@ class VirtualScreen:
             self.procs.append(subprocess.Popen(["openbox"], env={**os.environ, "DISPLAY": self.display},
                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL))
-        if self.vnc_port:
-            self._start_vnc()
         return self.display
 
-    def _start_vnc(self):
+    def start_vnc(self):
         if not shutil.which("x11vnc"):
-            self.notes.append("没装 x11vnc，VNC 没开")
-            return
+            raise RuntimeError("没装 x11vnc")
         argv = ["x11vnc", "-display", self.display, "-forever", "-shared", "-quiet", "-noxdamage",
                 "-rfbport", str(self.vnc_port), "-listen", self.listen]
         password = os.environ.get("WXKIT_VNC_PASSWORD", "")
@@ -126,14 +123,18 @@ class VirtualScreen:
                                            stderr=subprocess.DEVNULL))
         if self.novnc_port:
             if not shutil.which("websockify") or not NOVNC_WEB.exists():
-                self.notes.append("没装 novnc/websockify，网页 VNC 没开")
-                return
+                self.stop_vnc()
+                raise RuntimeError("没装 novnc/websockify")
             self.procs.append(subprocess.Popen(
                 ["websockify", "--web", str(NOVNC_WEB), f"{self.listen}:{self.novnc_port}",
                  f"127.0.0.1:{self.vnc_port}"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        time.sleep(0.2)
+        if any(proc.poll() is not None for proc in self.procs):
+            self.stop_vnc()
+            raise RuntimeError("VNC 没能启动（端口可能被占用）")
 
-    def stop(self):
+    def stop_vnc(self):
         for proc in reversed(self.procs):
             if proc.poll() is None:
                 proc.terminate()
@@ -143,6 +144,9 @@ class VirtualScreen:
             except subprocess.TimeoutExpired:
                 proc.kill()
         self.procs.clear()
+
+    def stop(self):
+        self.stop_vnc()
 
 
 def screenshot(display: str, out: Path) -> Path:

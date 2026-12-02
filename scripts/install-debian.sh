@@ -7,7 +7,7 @@
 #
 #   --wechat FILE   the packed client (scripts/pack-wechat.sh on a machine that has it);
 #                   default: the newest dist/wechat-universal-*.tar.zst
-#   --vnc           headless: give the agent's WeChat VNC on 127.0.0.1:5900 and noVNC on :6080
+#   --vnc           configure ports for on-demand VNC in the console (127.0.0.1:5900, :6080)
 #   --no-apt        don't install system packages (you did it yourself)
 #   --yes           don't ask before sudo steps
 #
@@ -58,7 +58,7 @@ fi
 # -- 1. system packages ---------------------------------------------------------------------------
 PKGS="ca-certificates curl git zstd tini procps psmisc
 bubblewrap dbus dbus-x11 xvfb x11vnc novnc websockify openbox x11-utils imagemagick
-gdb binutils qrencode zbar-tools passt podman uidmap slirp4netns
+gdb binutils sqlcipher qrencode zbar-tools passt podman uidmap slirp4netns
 fonts-noto-cjk fonts-noto-color-emoji fontconfig
 libnss3 libnspr4 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libxcb-cursor0
@@ -138,7 +138,7 @@ cat <<EOF
   1. 密钥写进 $ROOT/.env（DEEPSEEK_API_KEY=…；Telegram 的 id= / hash=）
   2. 浏览器/搜索容器（可选）：TWIN_CONTAINER_ENGINE=podman scripts/twin-browser.sh build
   3. 启动：scripts/agent.sh start
-     没有桌面时微信画在虚拟屏幕上；$( [ "$VNC" = 1 ] && echo "网页 VNC：http://127.0.0.1:6080/vnc.html（服务器上先 ssh -L 6080:127.0.0.1:6080）" || echo "要网页 VNC 就加 --vnc 重跑，或者在控制台「微信」页里设置")
+     没有桌面时微信画在虚拟屏幕上；$( [ "$VNC" = 1 ] && echo "控制台「微信」页按需开启 VNC（服务器上先 ssh -L 6080:127.0.0.1:6080）" || echo "要网页 VNC 就加 --vnc 重跑，或者在控制台「微信」页里设置")
   4. 登录：控制台「微信」页扫码，或者命令行：
      .venv/bin/python -m wxkit login --instance sandbox:agent --watch
 EOF

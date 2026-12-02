@@ -198,7 +198,7 @@ def sqlcipher(database: Path, query: str, timeout: float = 5.0, caches: list[Pat
             input=statements, text=True, capture_output=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        raise NativeError("sqlcipher 读取微信数据库失败") from error
+        raise NativeError(f"sqlcipher 读取微信数据库失败: {error}") from error
     if run.returncode:
         raise NativeError(f"微信数据库查询失败: {run.stderr.strip()[-200:]}")
     return [line for line in run.stdout.splitlines() if line not in ("", "ok")]

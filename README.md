@@ -37,7 +37,7 @@ FishCome（代码里叫 **Twin**）用一个微信小号参与聊天。所有聊
 | B. Debian / Ubuntu 主机 | 服务器或没有 AUR 的机器 | 没有桌面时自动用虚拟屏幕，网页 VNC 可看 |
 | C. 容器（podman / docker） | 想一条命令部署、和宿主机隔开 | 容器里的虚拟屏幕，网页 VNC 可看 |
 
-微信必须是 **4.1.13.29**：wxkit 读数据库、点按钮用的原生偏移只在这个版本上验证过。B、C 用的是从一台装好的机器打包出来的安装包：在那台机器上运行 `scripts/pack-wechat.sh`，会得到 `dist/wechat-universal-4.1.13.29-x86_64.tar.zst`（会校验 Build ID）。这个包是微信本体，只在你自己的机器之间拷，别公开分发。
+微信必须是 **4.1.13.29**：wxkit 读数据库、点按钮用的原生偏移只在这个版本上验证过。B 可用 `scripts/pack-wechat.sh` 从已安装的机器生成 `dist/wechat-universal-4.1.13.29-x86_64.tar.zst`；C 从仓库中 Git LFS 托管的官方 `.deb` 和 AUR 兼容库源码构建，不要求本机安装微信。
 
 ### A. Arch 桌面
 
@@ -77,8 +77,9 @@ scripts/install-debian.sh --vnc
 
 ```sh
 git clone https://github.com/steven12138/FishCome.git twin && cd twin
+git lfs pull                            # 克隆机须先安装 git-lfs；确保 .deb 不是 LFS 指针
 cp .env.example .env                    # 先建好再启动：不存在的话 compose 会建一个同名目录
-deploy/build.sh                         # 打包微信（需要本机装着它）并构建 localhost/twin:latest（约 3.8 GB）
+deploy/build.sh                         # 从仓库文件构建 localhost/twin:latest（不需要本机安装微信，约 3.8 GB）
 cd deploy && podman compose up -d       # 或 docker compose up -d
 ```
 

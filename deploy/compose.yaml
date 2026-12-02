@@ -1,6 +1,6 @@
 # Twin, all in one container (WeChat on a virtual screen, bridge + console, browser, search).
 #
-#   deploy/build.sh                  # packs the image's inputs into dist/ and builds localhost/twin:latest
+#   deploy/fetch-wechat.sh && deploy/build.sh   # cache WeChat sources, then build localhost/twin:latest
 #   cd deploy && podman compose up -d        (or: docker compose up -d)
 #
 # Everything is published on the host's loopback only. On a server, tunnel it:
@@ -20,7 +20,7 @@ services:
     shm_size: 1g
     environment:
       TZ: ${TZ:-America/Chicago}
-      WXKIT_VNC_PASSWORD: ${WXKIT_VNC_PASSWORD:-}   # empty: no VNC password (loopback only)
+      WXKIT_VNC_PASSWORD: ${WXKIT_VNC_PASSWORD:-}   # VNC starts on demand; empty: no password (loopback only)
       TWIN_OS_RELEASE: ${TWIN_OS_RELEASE:-arch}     # "debian" to show the real base system
     volumes:
       - twin-data:/data

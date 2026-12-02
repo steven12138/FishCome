@@ -299,7 +299,7 @@ class Sandbox:
         self._write_state(supervisor_pid=os.getpid(), launcher_pid=launcher.pid, started=time.time(),
                           dbus=config.dbus, keys={}, account=None, logged_in=False,
                           display=display, launcher=kind, x_display=screen.display if screen else None,
-                          vnc_port=(config.vnc_port if screen else 0), novnc_port=(config.novnc_port if screen else 0),
+                          vnc_port=0, novnc_port=0,
                           screen_notes=screen.notes if screen else [])
         log.info("沙盒 %s 显示：%s%s，启动方式：%s", self.name, display,
                  f"（{screen.display}）" if screen else "", kind)

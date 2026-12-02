@@ -1,6 +1,6 @@
 // The WeChat client itself (wxkit sandbox): running or not, login QR, start/stop, the virtual screen
 // (noVNC in the page for debugging or a manual fix), and how it starts.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { twin, twinBase, type TwinWeChat } from '../lib/twin';
 import { errText, useInterval } from './ui';
@@ -41,6 +41,34 @@ export default function WeChatPanel() {
 		setTick(Date.now());
 	}, 4000);
 
+	useEffect(() => {
+		if (!showVnc) return;
+		const onVisibility = () => {
+			if (document.hidden) setShowVnc(false);
+		};
+		document.addEventListener('visibilitychange', onVisibility);
+		const interval = setInterval(() => {
+			void twin.wechatAction({ action: 'vnc_heartbeat' }).catch(() => setShowVnc(false));
+		}, 10000);
+		return () => {
+			document.removeEventListener('visibilitychange', onVisibility);
+			clearInterval(interval);
+			void twin.wechatAction({ action: 'vnc_stop' }).catch(() => undefined);
+		};
+	}, [showVnc]);
+
+	const openVnc = async () => {
+		setBusy('vnc_start');
+		try {
+			setData(await twin.wechatAction({ action: 'vnc_start' }));
+			setShowVnc(true);
+		} catch (error) {
+			toast.error(errText(error));
+		} finally {
+			setBusy('');
+		}
+	};
+
 	const act = async (action: string, confirmText = '') => {
 		if (confirmText && !confirm(confirmText)) return;
 		setBusy(action);
@@ -69,7 +97,7 @@ export default function WeChatPanel() {
 					}
 				})
 			);
-			toast.success('保存了，重启微信后生效');
+			toast.success('保存了；VNC 端口下次打开屏幕时生效');
 		} catch (e) {
 			toast.error(errText(e));
 		} finally {
@@ -208,14 +236,11 @@ export default function WeChatPanel() {
 			<section className={`mt-3 ${card}`}>
 				<div className="mb-3 flex flex-wrap items-center gap-2">
 					<h3 className="text-base font-medium">屏幕</h3>
-					{virtual && novncUrl && (
+					{virtual && box.running && (
 						<>
-							<button className="ml-auto h-9 rounded-lg border border-base-200 px-3 dark:border-base-700" onClick={() => setShowVnc(!showVnc)}>
-								{showVnc ? '收起' : '在这里操作（noVNC）'}
+							<button className="ml-auto h-9 rounded-lg border border-base-200 px-3 disabled:opacity-40 dark:border-base-700" disabled={!!busy} onClick={() => showVnc ? setShowVnc(false) : void openVnc()}>
+								{showVnc ? '关闭远程操作' : '开启远程操作（noVNC）'}
 							</button>
-							<a className="h-9 rounded-lg border border-base-200 px-3 leading-9 dark:border-base-700" href={novncUrl} target="_blank" rel="noreferrer">
-								新窗口打开
-							</a>
 						</>
 					)}
 				</div>
@@ -238,7 +263,7 @@ export default function WeChatPanel() {
 							alt="虚拟屏幕截图"
 						/>
 						<div className="mt-2 text-xs text-base-400">
-							截图，每 4 秒刷新。{!box.novnc_port && '要在网页里直接操作，下面把 VNC 和 noVNC 端口填上，重启微信。'}
+							截图，每 4 秒刷新。远程操作只在这里开启时运行，关闭页面后自动停止。
 						</div>
 					</>
 				)}
@@ -246,7 +271,7 @@ export default function WeChatPanel() {
 
 			<section className={`mt-3 ${card}`}>
 				<h3 className="mb-1 text-base font-medium">启动设置</h3>
-				<div className="mb-3 text-xs text-base-400">改完要重启微信才生效。</div>
+				<div className="mb-3 text-xs text-base-400">显示和启动方式改完要重启微信；VNC 端口下次开启远程操作时生效。</div>
 				<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 					<label className="flex flex-col gap-1">
 						<span className="text-xs text-base-500">显示</span>

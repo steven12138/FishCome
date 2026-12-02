@@ -2,29 +2,49 @@
 # bridge (which also serves the console, console/web), headless Chromium (Playwright) and SearXNG.
 # One process tree, one volume (/data), one set of ports on the host's loopback.
 #
-#   deploy/build.sh                 # packs what the image needs into dist/, then builds localhost/twin
+#   deploy/fetch-wechat.sh && deploy/build.sh
 #   cd deploy && podman compose up -d
 #
 # WeChat and the bridge must share a PID namespace anyway (the bridge reads WeChat's memory and open
 # files and drives it with gdb), so one container is also the simplest correct layout.
+# -- WeChat: official deb and pinned AUR shim, both cached before the build -------------------------
+FROM docker.io/library/debian:bookworm-slim AS wechat
+RUN printf '\n==> 微信阶段：安装打包工具\n' && apt-get update && apt-get install -y --no-install-recommends \
+        binutils gcc libc6-dev patchelf xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+COPY dist/wechat-universal-4.1.13.29-x86_64.deb /tmp/wechat.deb
+COPY dist/wechat-universal-bwrap.tar.gz /tmp/wechat-aur.tar.gz
+RUN printf '\n==> 微信阶段：校验安装包、提取客户端、编译兼容库\n' \
+    && echo 'd5b21c6e21186a58b2c2fd41712a4ef90f9452735931a6b8500e85c5b0913b0b  /tmp/wechat.deb' | sha256sum -c - \
+    && echo '64e86fbbf7ba14704f8b95ad486ed4e80dfcd1a9a8667531fed20f256c448041  /tmp/wechat-aur.tar.gz' | sha256sum -c - \
+    && ar p /tmp/wechat.deb data.tar.xz | tar -xJf - -C / ./opt/wechat \
+    && mv /opt/wechat /opt/wechat-universal \
+    && test "$(readelf -n /opt/wechat-universal/wechat | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p' | head -1)" = 893653acb7746a5fc008abacf6aa380b7c26398d \
+    && tar -xOzf /tmp/wechat-aur.tar.gz aur/libuosdevicea.c > /tmp/libuosdevicea.c \
+    && mkdir -p /usr/lib/wechat-universal/usr/lib/license /usr/lib/wechat-universal/etc \
+    && gcc -fPIC -shared /tmp/libuosdevicea.c -o /usr/lib/wechat-universal/usr/lib/license/libuosdevicea.so \
+    && printf 'DISTRIB_ID=uos\n' > /usr/lib/wechat-universal/etc/lsb-release \
+    && patchelf --set-rpath '$ORIGIN' /opt/wechat-universal/libwxtrans.so \
+    && find /opt/wechat-universal/vlc_plugins -type f -exec sh -c 'for path do patchelf --set-rpath '\''$ORIGIN:$ORIGIN/../..'\'' "$path"; done' sh {} + \
+    && printf 'version=4.1.13.29\nbuild_id=893653acb7746a5fc008abacf6aa380b7c26398d\n' > /opt/wechat-universal/.wxkit-build
+
 # -- the console (React): built here, served by the bridge ------------------------------------------
 FROM docker.io/library/node:22-bookworm-slim AS console
 WORKDIR /console/web
 COPY console/web/package.json console/web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN printf '\n==> 控制台阶段：安装 Node 依赖\n' && npm ci --no-audit --no-fund
 COPY console/web ./
-RUN npm run build
+RUN printf '\n==> 控制台阶段：TypeScript 检查与网页打包\n' && npm run build
 
 FROM docker.io/library/debian:bookworm-slim
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG WECHAT_ARCHIVE=dist/wechat-universal-4.1.13.29-x86_64.tar.zst
 ARG SEARXNG_REF=de722ab1b
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN printf '\n==> 运行环境 1/4：安装系统依赖（包含 sqlcipher）\n' && apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git zstd xz-utils tini procps psmisc \
         dbus dbus-x11 xvfb x11vnc novnc websockify openbox x11-utils imagemagick \
-        gdb binutils qrencode zbar-tools \
+        gdb binutils sqlcipher qrencode zbar-tools \
         fonts-noto-cjk fonts-noto-color-emoji fontconfig \
         libnss3 libnspr4 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-icccm4 libxcb-image0 \
         libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-randr0 libxcb-shape0 \
@@ -42,7 +62,8 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
     UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin
 
 # -- search: SearXNG, pinned ---------------------------------------------------------------------
-RUN git clone --filter=blob:none https://github.com/searxng/searxng /opt/searxng \
+RUN printf '\n==> 运行环境 2/4：安装 SearXNG 搜索服务\n' \
+    && git clone --filter=blob:none https://github.com/searxng/searxng /opt/searxng \
     && git -C /opt/searxng checkout -q "${SEARXNG_REF}" \
     && uv venv --python 3.12 /opt/searxng/.venv \
     && uv pip install --python /opt/searxng/.venv/bin/python setuptools wheel \
@@ -51,9 +72,9 @@ RUN git clone --filter=blob:none https://github.com/searxng/searxng /opt/searxng
     && rm -rf /opt/searxng/.git
 
 # -- the verified WeChat client and its fixups (no bubblewrap in here: put them where it looks) ----
-COPY ${WECHAT_ARCHIVE} /tmp/wechat.tar.zst
-RUN tar --zstd -C / -xf /tmp/wechat.tar.zst && rm /tmp/wechat.tar.zst \
-    && mkdir -p /usr/lib/license \
+COPY --from=wechat /opt/wechat-universal /opt/wechat-universal
+COPY --from=wechat /usr/lib/wechat-universal /usr/lib/wechat-universal
+RUN mkdir -p /usr/lib/license \
     && cp /usr/lib/wechat-universal/usr/lib/license/libuosdevicea.so /usr/lib/license/ \
     && cp /usr/lib/wechat-universal/etc/lsb-release /etc/lsb-release \
     && test -x /opt/wechat-universal/wechat
@@ -61,10 +82,12 @@ RUN tar --zstd -C / -xf /tmp/wechat.tar.zst && rm /tmp/wechat.tar.zst \
 # -- Twin --------------------------------------------------------------------------------------------
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project --python 3.13
+RUN printf '\n==> 运行环境 3/4：安装 Twin 的 Python 依赖\n' \
+    && uv sync --frozen --no-dev --no-install-project --python 3.13
 # Headless Chromium for the browser tools (same Playwright as the client in the venv).
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
-RUN /app/.venv/bin/python -m playwright install --with-deps --only-shell chromium \
+RUN printf '\n==> 运行环境 4/4：安装无头 Chromium\n' \
+    && /app/.venv/bin/python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY src ./src
 COPY profiles/sandbox-agent/config.default.toml profiles/sandbox-agent/seed.json ./profiles/sandbox-agent/
@@ -73,7 +96,8 @@ COPY browser/searxng ./browser/searxng
 COPY deploy/device ./deploy/device
 COPY --from=console /console/dist ./console/dist
 COPY deploy/entrypoint.sh /usr/local/bin/twin-entrypoint
-RUN uv sync --frozen --no-dev --python 3.13 && chmod +x /usr/local/bin/twin-entrypoint
+RUN printf '\n==> 最终检查：安装 Twin 并设置入口脚本\n' \
+    && uv sync --frozen --no-dev --python 3.13 && chmod +x /usr/local/bin/twin-entrypoint
 
 ENV WXKIT_CONTAINER=1 WXKIT_HOME=/data/wxkit TWIN_PROFILE_DIR=/data/profile \
     PATH=/app/.venv/bin:$PATH LANG=C.UTF-8 TZ=America/Chicago
