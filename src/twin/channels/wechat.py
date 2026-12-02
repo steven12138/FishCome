@@ -389,15 +389,29 @@ class WeChat:
         return result
 
     # -- sending -----------------------------------------------------------
-    async def _send_chunk(self, target: Message, chunk: str, sent: int, seen_id: int | None):
+    rich_reply = True       # hub.deliver may pass quote / mentions
+
+    async def _send_chunk(self, target: Message, chunk: str, sent: int, seen_id: int | None,
+                          quote: int | None = None, mentions: list[str] | tuple[str, ...] = ()):
         for attempt in range(2):
             try:
                 options = {"seen_id": seen_id} if seen_id is not None else {}
+                if mentions:
+                    options["mentions"] = list(mentions)
+                if quote is not None:
+                    options["quote"] = quote
                 receipt = await asyncio.to_thread(self.native.send, target.chat_id, chunk, **options)
             except StaleReply as error:
                 raise DeliveryError(str(error), code="stale_reply", sent=sent) from error
             except NativeError as error:
                 detail = str(error)
+                if quote is not None and "不在聊天窗口的可见范围" in detail:
+                    log.info("wechat: 要引用的消息 %s 已经不在屏幕上，改为直接回复", quote)
+                    quote = None
+                    continue
+                if "群里没有叫" in detail or "对应好几个人" in detail or "只有群聊里能 @" in detail:
+                    raise DeliveryError(f"@ 没找到人：{detail}；换个名字或去掉 mention 再发",
+                                        code="mention", sent=sent) from error
                 if "A draft or other sendable content is already present" in detail:
                     raise DeliveryError("微信输入框已有草稿，原草稿已保留", code="draft", sent=sent) from error
                 if "无法唯一定位微信聊天输入框" in detail:
@@ -414,12 +428,15 @@ class WeChat:
             raise DeliveryError("微信未返回与发送内容匹配的回执，请核对聊天记录",
                                 code="unconfirmed", sent=sent)
 
-    async def send_reply(self, target: Message, text: str, *, fresh: bool = True) -> Message:
-        """fresh: refuse if someone wrote after `target`; False sends regardless (decided already)."""
+    async def send_reply(self, target: Message, text: str, *, fresh: bool = True, quote: bool = False,
+                         mentions: list[str] | tuple[str, ...] = ()) -> Message:
+        """fresh: refuse if someone wrote after `target`; False sends regardless (decided already).
+        quote: reply to `target` itself (WeChat's quote); mentions: names/wxids to @ (groups)."""
         seen_id = int(target.msg_id) if fresh and target.msg_id.isdecimal() else None
-        return await self.send(target, text, seen_id=seen_id)
+        return await self.send(target, text, seen_id=seen_id, quote=quote, mentions=mentions)
 
-    async def send(self, target: Message, text: str, by_agent: bool = True, *, seen_id: int | None = None) -> Message:
+    async def send(self, target: Message, text: str, by_agent: bool = True, *, seen_id: int | None = None,
+                   quote: bool = False, mentions: list[str] | tuple[str, ...] = ()) -> Message:
         if not self.allows(target.chat_id):
             raise ValueError("WeChat 会话不在回复范围内")
         chunks = chunk_text(text, self.config.max_chars)
@@ -435,7 +452,11 @@ class WeChat:
         async with self.ui:
             sent = 0
             for chunk in chunks:
-                receipt = await self._send_chunk(target, chunk, sent, seen_id)
+                first = sent == 0
+                receipt = await self._send_chunk(
+                    target, chunk, sent, seen_id,
+                    quote=int(target.msg_id) if first and quote and target.msg_id.isdecimal() else None,
+                    mentions=mentions if first else ())
                 event = dataclasses.replace(
                     target, msg_id=str(receipt.local_id), sender_id=self.native.owner,
                     sender_name=self.agent.owner_name, text=chunk, ts=receipt.timestamp or time.time(),

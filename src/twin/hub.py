@@ -512,19 +512,26 @@ class Hub:
             self.gate.release_to_agent(key)
         return preview
 
-    async def deliver(self, target: Message, text: str, **freshness):
-        """freshness (fresh=False: send regardless) goes to channels whose send_reply checks for newer lines."""
+    async def deliver(self, target: Message, text: str, *, quote: bool = False,
+                      mentions: list[str] | tuple[str, ...] = (), **freshness):
+        """freshness (fresh=False: send regardless) goes to channels whose send_reply checks for newer lines.
+        quote (reply to `target`) and mentions (@ names) reach channels that support them (rich_reply)."""
         channel = self.channels[target.channel]
         if not channel.allows(target.chat_id):
             raise ValueError("reply target no longer allowed")
         if self.is_preview(target.channel, target.chat_id):
+            shown = "".join(f"@{m} " for m in mentions) + text
+            if quote:
+                shown = f"↩「{(target.text or '')[:20]}」 {shown}"
             self.agent.store.preview(Message(
                 target.channel, target.chat_id, uuid4().hex, "owner",
-                self.agent.cfg.agent.owner_name, text, outgoing=True, by_agent=True,
+                self.agent.cfg.agent.owner_name, shown, outgoing=True, by_agent=True,
                 chat_title=target.chat_title))
-            self.output(f"[preview {target.channel}/{target.chat_id}] {text}")
+            self.output(f"[preview {target.channel}/{target.chat_id}] {shown}")
             return
         if hasattr(channel, "send_reply"):
+            if getattr(channel, "rich_reply", False):
+                freshness = {**freshness, "quote": quote, "mentions": list(mentions)}
             receipt = await channel.send_reply(target, text, **freshness)
         else:
             receipt = await channel.send(target, text)

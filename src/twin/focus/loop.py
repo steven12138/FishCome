@@ -1126,6 +1126,12 @@ class FocusLoop:
         analyze = str(args.get("chat_anlyze") or "")
         style = str(args.get("reply_style") or "简短表达")
         target = str(args.get("msg_id") or "").split(":")[-1]
+        # WeChat's quote (reply to msg_id) and real @ mentions (groups), on the first bubble only.
+        mention = args.get("mention") or []
+        extras = {"quote": bool(args.get("quote")) and bool(target),
+                  "mentions": [str(m).strip().lstrip("@") for m in
+                               (mention if isinstance(mention, list) else [mention]) if str(m).strip()][:5]
+                  if key[1].endswith("@chatroom") else []}
         speech = {
             "other_intention": str(args.get("other_intention") or ""),
             "self_intention": str(args.get("self_intention") or ""),
@@ -1204,7 +1210,7 @@ class FocusLoop:
                 self._absorb(key, newer)
                 self.store.trace(self.turn_id, key, "stale_sent_anyway", {"draft": lines,
                                                                           "newer": [m.render(200) for m in newer]})
-            sent = await self.speak(key, lines, content, target, forced=reviewed or bool(newer))
+            sent = await self.speak(key, lines, content, target, forced=reviewed or bool(newer), **extras)
             if (isinstance(sent, dict) and "_newer" in sent and not sent.get("sent") and review and not reviewed):
                 # New lines showed up just as the first bubble was about to go. The reader may not
                 # have stored them yet: give it a moment, then the same single glance.
@@ -1216,7 +1222,7 @@ class FocusLoop:
                     glance(fresh, lines, content, "before_sending")
                     continue
                 reviewed = True
-                sent = await self.speak(key, lines, content, target, forced=True)
+                sent = await self.speak(key, lines, content, target, forced=True, **extras)
             break
         if isinstance(sent, dict):
             sent.pop("_newer", None)
@@ -1347,7 +1353,8 @@ class FocusLoop:
         import dataclasses
         return dataclasses.replace(target, msg_id=str(max(ids)))
 
-    async def speak(self, key, lines: list[str], content: str, target_id: str, forced: bool = False):
+    async def speak(self, key, lines: list[str], content: str, target_id: str, forced: bool = False,
+                    quote: bool = False, mentions: list[str] | tuple[str, ...] = ()):
         from ..rhythm import Rhythm
         target = self.aim(key, target_id)
         style = self.hub.agent.baseline()
@@ -1370,8 +1377,9 @@ class FocusLoop:
             # typing goes out too: no freshness check, or the room talking on cuts me off mid-thought.
             check = not i and not forced
             try:
+                extras = {"quote": bool(quote and target_id), "mentions": list(mentions)} if not i else {}
                 await self.hub.deliver(self.seen_target(key, target) if check else target, line,
-                                       fresh=check)
+                                       fresh=check, **extras)
             except DeliveryError as error:
                 if error.code != "stale_reply":
                     raise
