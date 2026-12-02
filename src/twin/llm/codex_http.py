@@ -118,6 +118,11 @@ class CodexHTTP:
             tmp = path.with_suffix(".twin-tmp")
             tmp.write_text(json.dumps(data, indent=2))
             os.chmod(tmp, 0o600)
+            owner = path.stat()
+            if os.geteuid() == 0 and (owner.st_uid, owner.st_gid) != (0, 0):
+                # A container sharing the host's ~/.codex as root: keep the file the host user's,
+                # or their own codex could no longer read it.
+                os.chown(tmp, owner.st_uid, owner.st_gid)
             tmp.replace(path)
             log.info("codex_http: refreshed ChatGPT token")
             return self._tokens()

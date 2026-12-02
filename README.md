@@ -25,21 +25,58 @@ FishCome（代码里叫 **Twin**）用一个微信小号参与聊天。所有聊
 - 👀 **接管与预览**：控制台查看草稿、决策链和发送状态，随时接管会话。
 - 🌱 **自己的日常**：空闲时浏览、检索和记录感兴趣的资料。
 - 🛠️ **微信驱动与工具**：wxkit 连接独立小号，提供原生消息、媒体和浏览器等能力。
-- 📦 **多种部署方式**：支持 Arch 桌面、Debian / Ubuntu 主机和容器。
+- 📦 **Docker 一条命令部署**：第一次打开有设置向导；也能装在 Arch 桌面或 Debian / Ubuntu 主机上。
 
 ## 🚀 安装
 
-三种方式任选其一。它们共用同一套代码、同一个 profile（默认是小号「大肥鱼」，见下一节）和同一个控制台。
+**推荐用 Docker**：一个容器里装好微信（虚拟屏幕）、桥和控制台、浏览器和搜索，不用在本机装微信，也碰不到你自己的微信。要直接跑在桌面上，见后面的「本机安装」。
+
+微信必须是 **4.1.13.29**：wxkit 读数据库、点按钮用的原生偏移只在这个版本上验证过。仓库用 Git LFS 带着官方 `.deb`，构建时校验 SHA-256。
+
+### Docker（推荐）
+
+需要：Docker（带 compose 插件）、git、git-lfs。
+
+```sh
+git clone https://github.com/steven12138/FishCome.git twin && cd twin
+git lfs pull                            # 拉下微信 .deb（不是 LFS 指针才对）
+cp .env.example .env                    # 可以空着：密钥都能在控制台里填
+deploy/build.sh docker                  # 构建 localhost/twin:latest（约 3.3 GB，第一次要几分钟）
+cd deploy && docker compose up -d
+```
+
+打开 http://localhost:8768/ ，第一次会出现**设置向导**：起名字和人设 → 选模型（填 DeepSeek 密钥就能用）→ 用小号扫码登录微信 → 选回复方式。
+
+- 数据都在 `twin-data` 卷里（登录状态、数据库密钥、聊天记录）；每个部署有自己随机生成的 machine-id。
+- 端口只开在本机回环：8768 控制台和接口，6080 网页 VNC，5900 VNC。服务器上用隧道：`ssh -L 8768:127.0.0.1:8768 -L 6080:127.0.0.1:6080 服务器`。
+- 用 Podman 也行：`deploy/build.sh podman`，然后 `podman compose up -d`。
+- 更新：`deploy/update.sh docker`（没新提交就什么都不做；镜像没变就不重启容器）。
+- 想直接用仓库自带的「大肥鱼」人格而不是空白 starter：第一次启动前设 `TWIN_PROFILE_TEMPLATE=sandbox-agent`。
+
+更多（命令行、设备标识、搬到别的机器）见 [deploy/README.md](deploy/README.md)。
+
+### 第一次启动
+
+向导走完就能用。之后常用的：
+
+1. **模型**：「设置 › 模型与 API」里内置了 DeepSeek、ChatGPT 订阅（HTTP）、Codex CLI、Claude Code CLI，绿点表示能用；别的 OpenAI 兼容服务也加在这里。ChatGPT 订阅要先在本机 `codex login`，容器里把 `~/.codex` 挂进去（compose 里有注释）。
+2. **微信**：「微信」页有二维码、启动/停止和虚拟屏幕；默认每 4 秒截图，可以关掉省资源。第一次登录后会把最近 30 个会话的消息读进来当历史，只记录不回复。
+3. **主人身份**：「设置 › 基本」里填你自己的 wxid 和群昵称。
+4. **预览模式**：默认只出草稿，你批准才发。顶栏可以切成自动发送，也可以在会话里单独给某个对话开自动。
+5. **可选**：
+   - 「Telegram」页：照着页面填 my.telegram.org 的应用密钥、手机号登录，再开自动回复和新闻频道。
+   - 「主动」页决定它能在哪些聊天主动开话题。
+
+### 本机安装（进阶）
 
 | 方式 | 适合 | 微信画在哪 |
 |---|---|---|
-| A. Arch 桌面 | 你自己的电脑，有 Wayland/X11 桌面 | 桌面窗口（也可以改成虚拟屏幕） |
-| B. Debian / Ubuntu 主机 | 服务器或没有 AUR 的机器 | 没有桌面时自动用虚拟屏幕，网页 VNC 可看 |
-| C. 容器（podman / docker） | 想一条命令部署、和宿主机隔开 | 容器里的虚拟屏幕，网页 VNC 可看 |
+| Arch 桌面 | 你自己的电脑，有 Wayland/X11 桌面 | 桌面窗口（也可以改成虚拟屏幕） |
+| Debian / Ubuntu 主机 | 服务器或没有 AUR 的机器 | 没有桌面时自动用虚拟屏幕，网页 VNC 可看 |
 
-微信必须是 **4.1.13.29**：wxkit 读数据库、点按钮用的原生偏移只在这个版本上验证过。B 可用 `scripts/pack-wechat.sh` 从已安装的机器生成 `dist/wechat-universal-4.1.13.29-x86_64.tar.zst`；C 从仓库中 Git LFS 托管的官方 `.deb` 和 AUR 兼容库源码构建，不要求本机安装微信。
+本机安装默认用 `profiles/sandbox-agent`（大肥鱼）。想从空白开始：`cp profiles/starter/config.default.toml profiles/sandbox-agent/config.toml`，打开控制台就会出现设置向导。
 
-### A. Arch 桌面
+#### Arch 桌面
 
 ```sh
 sudo pacman -S --needed git podman gdb bubblewrap nodejs npm qrencode zbar
@@ -47,16 +84,16 @@ paru -S wechat-universal-bwrap          # 微信 4.1.13.29（AUR）
 git clone https://github.com/steven12138/FishCome.git twin && cd twin
 uv sync --locked
 (cd console/web && npm install && npm run build)
-cp .env.example .env                    # 填 DEEPSEEK_API_KEY 等，见下面「第一次启动」
+cp .env.example .env
 TWIN_CONTAINER_ENGINE=podman scripts/twin-browser.sh build   # 浏览器容器（可选，读网页用）
 scripts/agent.sh start
 ```
 
 打开 http://127.0.0.1:8768/ 。
 
-AUR 上的 `wechat-universal-bwrap` 可能已经升级到更新的版本。装完用 `readelf -n /opt/wechat-universal/wechat | grep 'Build ID'` 核对，应当是 `893653acb7746a5fc008abacf6aa380b7c26398d`；不对的话，用别处打包的 4.1.13.29 包解压到 `/`（`sudo tar --zstd -C / -xf dist/wechat-universal-*.tar.zst`）。
+AUR 上的 `wechat-universal-bwrap` 可能已经升级到更新的版本。装完用 `readelf -n /opt/wechat-universal/wechat | grep 'Build ID'` 核对，应当是 `893653acb7746a5fc008abacf6aa380b7c26398d`；不对的话，用别处打包的 4.1.13.29 包解压到 `/`（`sudo tar --zstd -C / -xf dist/wechat-universal-*.tar.zst`，包用 `scripts/pack-wechat.sh` 从装好的机器打）。
 
-### B. Debian 12+ / Ubuntu 22.04+
+#### Debian 12+ / Ubuntu 22.04+
 
 ```sh
 git clone https://github.com/steven12138/FishCome.git twin && cd twin
@@ -71,51 +108,13 @@ scripts/install-debian.sh --vnc
 - 设置小号沙盒（加了 `--vnc` 就同时开 VNC 5900 和网页 VNC 6080）。
 - 检查 user namespace 和 ptrace 能不能用：Ubuntu 24.04 默认限制 user namespace，脚本会告诉你要改哪个 sysctl。
 
-然后按方式 A 的最后几步走：构建控制台、填 `.env`、`scripts/agent.sh start`。没有桌面时，微信自动画在虚拟屏幕上。
+然后按 Arch 的最后几步走：构建控制台、`scripts/agent.sh start`。没有桌面时，微信自动画在虚拟屏幕上。
 
-### C. 容器
-
-```sh
-git clone https://github.com/steven12138/FishCome.git twin && cd twin
-git lfs pull                            # 克隆机须先安装 git-lfs；确保 .deb 不是 LFS 指针
-cp .env.example .env                    # 先建好再启动：不存在的话 compose 会建一个同名目录
-deploy/build.sh                         # 从仓库文件构建 localhost/twin:latest（不需要本机安装微信，约 3.8 GB）
-cd deploy && podman compose up -d       # 或 docker compose up -d
-```
-
-一个容器里有微信（虚拟屏幕 + noVNC）、桥和控制台、Chromium、SearXNG，数据都在 `twin-data` 卷里。每个部署有自己随机生成的 machine-id。端口只开在本机回环：
-- 8768：控制台和接口
-- 6080：网页 VNC
-- 5900：VNC
-
-在服务器上，先用隧道转到本机：`ssh -L 8768:127.0.0.1:8768 -L 6080:127.0.0.1:6080 服务器`。
-
-要搬到没有微信的机器：`podman save localhost/twin:latest | zstd > twin.tar.zst`，拷过去后执行 `zstd -d < twin.tar.zst | podman load`。更多见 [deploy/README.md](deploy/README.md)。
-
-### 第一次启动
-
-1. **密钥**（`.env`）：
-   - 至少要有 `DEEPSEEK_API_KEY`。
-   - 想用 ChatGPT 订阅跑主循环和画图，先在本机执行 `codex login`。容器里要把 `~/.codex` 挂进去，见 compose 里的注释。
-   - 别的 OpenAI 兼容服务，在控制台「设置 › 模型与 API」里添加。
-2. **登录微信**：用**你自己的小号**扫码，下面三种方式任选：
-   - 控制台「微信」页会显示二维码；
-   - 也可以打开网页 VNC 直接操作；
-   - 或者用命令行：`.venv/bin/python -m wxkit login --instance sandbox:agent --watch`。容器里换成 `podman exec -it twin twin-entrypoint wxkit login --instance sandbox:agent --watch`。
-
-   第一次登录时会自动抓数据库密钥。之后记住的账号会自动点登录，手机上确认一下就行。
-3. **主人身份**：控制台「设置 › 基本」里填你自己的 wxid 和群昵称。
-4. **开始发消息前**：仓库默认是预览模式（只出草稿，你批准才发）。顶栏可以切成自动发送，也可以在会话里单独给某个对话开自动。
-5. **可选**：
-   - 「主动」页决定它能在哪些聊天主动开话题。
-   - 「设置 › 主动与兴趣」可以填 Telegram 新闻频道，Telegram 的登录步骤见下面「Telegram」一节。
-
-### 更新
+#### 更新
 
 ```sh
 git pull && uv sync --locked && (cd console/web && npm install && npm run build)
 scripts/agent.sh reload                 # 只重启桥；微信不动
-# 容器：deploy/build.sh && cd deploy && podman compose up -d
 ```
 
 ## 🐟 开箱即用：大肥鱼（sandbox 小号 profile）
@@ -128,7 +127,7 @@ scripts/agent.sh reload                 # 只重启桥；微信不动
 
 聊天记录、人物档案、日记、媒体都不在仓库里，各自从零开始积累。架构见 `docs/ARCHITECTURE.md`。
 
-安装和第一次启动见上面「安装」。
+Docker 部署默认从空白的 `profiles/starter` 开始（设 `TWIN_PROFILE_TEMPLATE=sandbox-agent` 用大肥鱼）；本机安装用的是这一份。
 
 `firefox_cookies = true` 会读**本机**当前 Firefox 的登录态，不想要就关掉。
 
@@ -189,23 +188,13 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 ### Telegram
 
-```sh
-uv run twin telegram-login
-uv run twin telegram --trace
-```
+在控制台「Telegram」页完成，不用终端：
 
-在本机终端完成首次登录。项目目录的 `.env` 支持 `id=`、`hash=`，Telethon 将会话保存在 `data/`。将测试聊天的稳定 ID 或准确的 `@username` 加入 `[telegram].reply_chats`。未指定聊天时，接入的私聊和群聊消息只会落本地 SQLite。指定名单后，`dry_run = true` 会在终端预览，改成 `false` 才会通过该账号发送。这个命令会持续监听，Ctrl-C 退出。
+1. 在 [my.telegram.org/apps](https://my.telegram.org/apps) 创建一个应用，把 api_id / api_hash 填进页面（也可以写进 `.env` 的 `id=` / `hash=`）。这对密钥代表“应用”，不是账号；每个部署的人用自己的，别公开。
+2. 填 agent 要用的账号的手机号 → 验证码（发在 Telegram App 里）→ 两步验证密码（如果开了）。会话保存在 profile 的 `data/telegram.session`。
+3. 打开自动回复，在「参与的聊天」里填 `@用户名` 或数字 id；没列出的聊天只记录、不回复。新闻频道填在同一页，agent 闲下来会刷。
 
-```toml
-[agent]
-dry_run = true
-takeover_minutes = 15
-persona = ""   # 可填自己认可的表达习惯
-
-[telegram]
-reply_chats = []  # 例如 ["@exact_username"]，仅填希望参与的测试聊天
-backfill = 200   # 每个指定会话单次历史导入的最近消息数
-```
+没登录时，agent 拿不到 Telegram 相关的工具（`read_news`），提示词里也不提 Telegram。命令行登录仍然可用：`uv run twin telegram-login`。
 
 ### wxkit：独立的微信模块和沙盒微信
 

@@ -1,7 +1,7 @@
 # Twin, all in one container (WeChat on a virtual screen, bridge + console, browser, search).
 #
-#   deploy/fetch-wechat.sh && deploy/build.sh   # cache WeChat sources, then build localhost/twin:latest
-#   cd deploy && podman compose up -d        (or: docker compose up -d)
+#   git lfs pull && deploy/build.sh docker      # build localhost/twin:latest from the repo's WeChat package
+#   cd deploy && docker compose up -d          (or: deploy/build.sh podman && podman compose up -d)
 #
 # Everything is published on the host's loopback only. On a server, tunnel it:
 #   ssh -L 8768:127.0.0.1:8768 -L 6080:127.0.0.1:6080 server
@@ -29,8 +29,11 @@ services:
       - ${TWIN_ENV_FILE:-../.env}:/data/profile/.env:ro
       # No network interfaces visible to WeChat (like the bubblewrap sandbox on a desktop):
       - twin-nonet:/sys/class/net:ro
-      # Optional: ChatGPT subscription backend (codex_http) needs a Codex CLI login.
-      # - ${HOME}/.codex:/root/.codex
+      # ChatGPT subscription (codex_http: main loop, drawing): share the host's Codex login with
+      #   TWIN_CODEX_HOME=$HOME/.codex docker compose up -d     (or put it in deploy/.env)
+      # The whole directory, read-write: a token refresh replaces auth.json and is seen by both sides.
+      # Default: an empty volume (no subscription; DeepSeek and the other services still work).
+      - ${TWIN_CODEX_HOME:-twin-codex}:/root/.codex
     ports:
       - 127.0.0.1:8768:8768     # bridge + console
       - 127.0.0.1:6080:6080     # noVNC: WeChat's screen in a browser
@@ -39,3 +42,4 @@ services:
 volumes:
   twin-data:
   twin-nonet:
+  twin-codex:

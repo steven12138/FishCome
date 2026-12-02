@@ -18,7 +18,7 @@ BUILTIN: dict[str, dict] = {
     },
     "codex_http": {
         "label": "ChatGPT 订阅（HTTP 直连）", "kind": "login",
-        "hint": "用 Codex 的 ChatGPT 登录，不额外花钱。本机终端跑 codex login；容器里把 ~/.codex 挂到 /root/.codex（compose.yaml 里有注释）。",
+        "hint": "用 Codex 的 ChatGPT 登录，不额外花钱，画图也靠它。本机终端跑 codex login；Docker 里共享本机的登录：TWIN_CODEX_HOME=$HOME/.codex docker compose up -d。",
     },
     "codex_cli": {
         "label": "Codex CLI", "kind": "cli", "binary": "codex",
