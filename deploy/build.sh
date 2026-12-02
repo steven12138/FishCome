@@ -76,6 +76,10 @@ verify_image() {
     awk -v bytes="$size" 'BEGIN {printf "镜像大小：%.2f GiB\n", bytes / 1073741824}'
 }
 
+if [ ! -f wxkit/pyproject.toml ]; then
+    printf '%s缺少 wxkit 子模块：先运行 git submodule update --init%s\n' "$RED" "$RESET" >&2
+    exit 1
+fi
 printf '构建 Twin 镜像 · 引擎：%s · 共 3 个阶段（只构建，不启动微信）\n' "$ENGINE"
 step 1 '校验本地微信安装包和 AUR 源码' deploy/fetch-wechat.sh --check
 step 2 '增量构建完整镜像' build_final

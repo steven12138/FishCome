@@ -113,7 +113,8 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
                 speech: dict | None = None,
                 images: list[tuple[str, Path]] | None = None,
                 interrupted: list[Message] | None = None, exact: str = "",
-                draft: list[str] | None = None) -> tuple[str, dict]:
+                draft: list[str] | None = None,
+                mentions: list[str] | tuple[str, ...] = ()) -> tuple[str, dict]:
     """Returns (raw text, trace payload). The speech intention is authoritative; facts are only
     shown to the writer for acts that actually answer.
 
@@ -288,6 +289,11 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
             if r["kind"] in ("long_term", "temporary")]
     if rules:
         guidance += "\n我答应过/决定一直遵守的：\n" + "\n".join(f"- {r['text']}" for r in rules)
+    # The @ is a real WeChat mention the channel puts in front of the first message; the writer
+    # typing "@名字" too made it show twice ("@Marvin @Marvin 新功能测试一下").
+    names = "、".join(f"@{m}" for m in mentions)
+    mention_note = (f"\n这条发出去时会自动在最前面真的 {names}（对方会收到提醒），你写的话不要再带 {names}"
+                    f"或「at 谁」，也不用以对方名字开头，直接写要说的内容。" if group and mentions else "")
     template = prompts.REPLYER_GROUP if group else prompts.REPLYER_PRIVATE
     from ..agent import _clocks
     text = template.format(chat=title,
@@ -295,7 +301,7 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
                            dialogue=context, target_block=target_block,
                            speech_block=speech_block, knowledge_block=knowledge_block,
                            facts_block=facts_block, guidance=guidance, act_guide=act_guide,
-                           reply_style="")
+                           reply_style="", mention_note=mention_note)
     # Persona and the owner's real lines are stable per chat: keeping them in the system message
     # lets DeepSeek's prefix cache reuse them across replies (the dialogue itself changes).
     system = "你在微信里聊天。只输出要发出去的话。\n\n" + persona_block

@@ -31,6 +31,7 @@ fi
 before="$(git -C "$ROOT" rev-parse HEAD)"
 printf '[1/4] 拉取 main 的新提交\n'
 git -C "$ROOT" pull --ff-only origin main
+git -C "$ROOT" submodule update --init --recursive      # wxkit
 after="$(git -C "$ROOT" rev-parse HEAD)"
 old_image="$("$ENGINE" image inspect --format '{{.Id}}' localhost/twin:latest 2>/dev/null || true)"
 if [ "$before" = "$after" ] && [ -n "$old_image" ] && [ "$REBUILD" -eq 0 ]; then

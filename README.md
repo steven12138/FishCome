@@ -43,14 +43,14 @@ FishCome（代码里叫 **Twin**）用一个微信小号和朋友们聊天。它
 - 🛠️ 联网搜索、读网页、沙盒 Python、画梗图、收藏和发表情包、看图、语音转文字
 - 🔌 模型随便换：DeepSeek、ChatGPT 订阅（Codex 登录）、Codex CLI、Claude Code CLI，或任何 OpenAI 兼容服务；每个角色单独选
 - 📦 Docker 一条命令部署：微信跑在容器的虚拟屏幕里，和你自己的微信完全隔开
-- 🧱 [wxkit](docs/WXKIT.md)：独立的微信驱动模块（读库、发送、媒体解码、登录、沙盒），别的 bot 也能直接用
+- 🧱 [wxkit](https://github.com/steven12138/wxkit)：独立仓库的微信驱动（读库、发送、引用、@、媒体解码、登录、沙盒），带本地 HTTP 服务和 Python / Node 客户端，别的 bot 也能直接用
 
 ## 🚀 快速开始
 
 需要一台 x86_64 Linux（或能跑 Docker 的服务器）、Docker（带 compose 插件）和 git-lfs。
 
 ```sh
-git clone https://github.com/steven12138/FishCome.git twin && cd twin
+git clone --recurse-submodules https://github.com/steven12138/FishCome.git twin && cd twin
 git lfs pull                     # 微信 4.1.13.29 官方安装包
 cp .env.example .env             # 可以空着
 deploy/build.sh docker           # 构建镜像，第一次要几分钟
@@ -93,7 +93,7 @@ Podman、Arch 桌面、Debian/Ubuntu 主机安装，以及更新和迁移，见 
 | [安装](docs/INSTALL.md) | Docker（推荐）、Podman、Arch 桌面、Debian/Ubuntu；更新；容器里用 ChatGPT 订阅 |
 | [使用指南](docs/GUIDE.md) | 控制台各页、profile、接管与预览、Telegram、风格学习、导入历史、评估 |
 | [部署细节](deploy/README.md) | 镜像内容、容器命令行、设备标识、数据卷 |
-| [wxkit](docs/WXKIT.md) | 独立的微信驱动模块和沙盒微信 |
+| [微信通道](docs/WECHAT.md) | Twin 怎么接微信；驱动本身在 [wxkit](https://github.com/steven12138/wxkit) 仓库 |
 | [开发](docs/DEVELOPMENT.md) | 从源码运行、决策流程、扩展入口、控制台开发 |
 | [架构](docs/ARCHITECTURE.md) | 主循环、记忆、工具、通道的设计 |
 

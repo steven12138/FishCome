@@ -82,7 +82,7 @@ if [ -f "$ARCHIVE.sha256" ]; then
     say "校验微信包"
     (cd "$(dirname "$ARCHIVE")" && sha256sum -c "$(basename "$ARCHIVE").sha256")
 fi
-WANT_BUILD="$(sed -n 's/^BUILD_ID = "\(.*\)"/\1/p' "$ROOT/src/wxkit/native.py")"
+WANT_BUILD="$(sed -n 's/^BUILD_ID = "\(.*\)"/\1/p' "$ROOT/wxkit/src/wxkit/native.py")"
 HAVE_BUILD=""
 [ -x /opt/wechat-universal/wechat ] &&
     HAVE_BUILD="$(readelf -n /opt/wechat-universal/wechat | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p' | head -1)"

@@ -17,7 +17,7 @@ OUT="${1:-$ROOT/dist}"
 SRC_DIR="${WXKIT_WECHAT_DIR:-/opt/wechat-universal}"
 EXTRA_DIR="${WXKIT_WECHAT_EXTRA:-/usr/lib/wechat-universal}"
 VERSION=4.1.13.29
-WANT_BUILD="$(sed -n 's/^BUILD_ID = "\(.*\)"/\1/p' "$ROOT/src/wxkit/native.py")"
+WANT_BUILD="$(sed -n 's/^BUILD_ID = "\(.*\)"/\1/p' "$ROOT/wxkit/src/wxkit/native.py")"
 
 [ -x "$SRC_DIR/wechat" ] || { echo "没有找到 $SRC_DIR/wechat" >&2; exit 2; }
 [ -f "$EXTRA_DIR/etc/lsb-release" ] && [ -f "$EXTRA_DIR/usr/lib/license/libuosdevicea.so" ] ||

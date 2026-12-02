@@ -1,5 +1,8 @@
 # Build context for deploy/Containerfile: code, the shipped profile and cached WeChat sources only.
 .git
+**/.git
+wxkit/clients
+wxkit/tests
 .venv
 .env
 **/.env

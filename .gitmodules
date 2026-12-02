@@ -1,0 +1,3 @@
+[submodule "wxkit"]
+	path = wxkit
+	url = https://github.com/steven12138/wxkit.git

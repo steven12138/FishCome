@@ -1188,7 +1188,8 @@ class FocusLoop:
         while True:
             lines, content = await self._compose(key, analyze=analyze, style=style, target=target, speech=speech,
                                                  images=images, planner_words=planner_words,
-                                                 interrupted=interrupted, draft=draft)
+                                                 interrupted=interrupted, draft=draft,
+                                                 mentions=extras["mentions"])
             if not lines and not content:
                 if interrupted:
                     self.store.trace(self.turn_id, key, "dropped_after_glance", {
@@ -1298,7 +1299,8 @@ class FocusLoop:
 
     async def _compose(self, key, *, analyze: str, style: str, target: str, speech: dict, images,
                        planner_words: str, interrupted: list[Message],
-                       draft: list[str] | None = None) -> tuple[list[str], str]:
+                       draft: list[str] | None = None,
+                       mentions: list[str] | tuple[str, ...] = ()) -> tuple[list[str], str]:
         """The writer's words as messages. Everything about what goes out — tone, length, whether
         the planner's exact `content` is included, staying in character — is decided by the model
         from its prompt; nothing here filters, matches or rewrites its output."""
@@ -1306,7 +1308,7 @@ class FocusLoop:
         try:
             raw, trace = await replyer.write(self, key, analyze=analyze, style=style, target=target, speech=speech,
                                               images=images, interrupted=interrupted or None, exact=planner_words,
-                                              draft=draft or None)
+                                              draft=draft or None, mentions=mentions)
         except Exception as error:
             log.exception("replyer failed")
             raise RuntimeError(f"嘴写不出来：{type(error).__name__}: {error}") from error

@@ -1,6 +1,6 @@
 # 安装
 
-[← 返回 README](../README.md) · [安装](INSTALL.md) · [使用指南](GUIDE.md) · [wxkit](WXKIT.md) · [开发](DEVELOPMENT.md) · [架构](ARCHITECTURE.md)
+[← 返回 README](../README.md) · [安装](INSTALL.md) · [使用指南](GUIDE.md) · [微信通道](WECHAT.md) · [开发](DEVELOPMENT.md) · [架构](ARCHITECTURE.md)
 
 
 **推荐用 Docker**：一个容器里装好微信（虚拟屏幕）、桥和控制台、浏览器和搜索，不用在本机装微信，也碰不到你自己的微信。要直接跑在桌面上，见后面的「本机安装」。
@@ -12,7 +12,7 @@
 需要：Docker（带 compose 插件）、git、git-lfs。
 
 ```sh
-git clone https://github.com/steven12138/FishCome.git twin && cd twin
+git clone --recurse-submodules https://github.com/steven12138/FishCome.git twin && cd twin
 git lfs pull                            # 拉下微信 .deb（不是 LFS 指针才对）
 cp .env.example .env                    # 可以空着：密钥都能在控制台里填
 deploy/build.sh docker                  # 构建 localhost/twin:latest（约 3.3 GB，第一次要几分钟）
@@ -55,7 +55,7 @@ cd deploy && docker compose up -d
 ```sh
 sudo pacman -S --needed git podman gdb bubblewrap nodejs npm qrencode zbar
 paru -S wechat-universal-bwrap          # 微信 4.1.13.29（AUR）
-git clone https://github.com/steven12138/FishCome.git twin && cd twin
+git clone --recurse-submodules https://github.com/steven12138/FishCome.git twin && cd twin
 uv sync --locked
 (cd console/web && npm install && npm run build)
 cp .env.example .env
@@ -70,7 +70,7 @@ AUR 上的 `wechat-universal-bwrap` 可能已经升级到更新的版本。装�
 ### Debian 12+ / Ubuntu 22.04+
 
 ```sh
-git clone https://github.com/steven12138/FishCome.git twin && cd twin
+git clone --recurse-submodules https://github.com/steven12138/FishCome.git twin && cd twin
 # 把 pack-wechat.sh 打出来的包放进 dist/
 scripts/install-debian.sh --vnc
 ```
@@ -87,7 +87,7 @@ scripts/install-debian.sh --vnc
 ### 更新
 
 ```sh
-git pull && uv sync --locked && (cd console/web && npm install && npm run build)
+git pull && git submodule update --init && uv sync --locked && (cd console/web && npm install && npm run build)
 scripts/agent.sh reload                 # 只重启桥；微信不动
 ```
 

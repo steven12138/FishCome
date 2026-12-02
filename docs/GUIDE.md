@@ -1,6 +1,6 @@
 # 使用指南
 
-[← 返回 README](../README.md) · [安装](INSTALL.md) · [使用指南](GUIDE.md) · [wxkit](WXKIT.md) · [开发](DEVELOPMENT.md) · [架构](ARCHITECTURE.md)
+[← 返回 README](../README.md) · [安装](INSTALL.md) · [使用指南](GUIDE.md) · [微信通道](WECHAT.md) · [开发](DEVELOPMENT.md) · [架构](ARCHITECTURE.md)
 
 控制台各页、profile、通道和进阶功能。安装见 [INSTALL.md](INSTALL.md)。
 

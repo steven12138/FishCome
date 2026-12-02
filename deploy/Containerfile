@@ -97,14 +97,17 @@ RUN mkdir -p /usr/lib/license \
 # -- Twin --------------------------------------------------------------------------------------------
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
+# wxkit is a git submodule (github.com/steven12138/wxkit): dependencies first, its code with the app.
+COPY wxkit/pyproject.toml wxkit/README.md ./wxkit/
 RUN printf '\n==> 运行环境 3/4：安装 Twin 的 Python 依赖\n' \
-    && uv sync --frozen --no-dev --no-install-project --python 3.13
+    && uv sync --frozen --no-dev --no-install-project --no-install-package wxkit --python 3.13
 # Headless Chromium for the browser tools (same Playwright as the client in the venv).
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN printf '\n==> 运行环境 4/4：安装无头 Chromium\n' \
     && /app/.venv/bin/python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY src ./src
+COPY wxkit/src ./wxkit/src
 COPY profiles/sandbox-agent/config.default.toml profiles/sandbox-agent/seed.json ./profiles/sandbox-agent/
 COPY profiles/sandbox-agent/references ./profiles/sandbox-agent/references
 COPY browser/searxng ./browser/searxng
