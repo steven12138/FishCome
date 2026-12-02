@@ -21,7 +21,7 @@ self_identity = "大肥鱼"
 owner_ids = []
 owner_names = []
 independent_persona = false
-dry_run = false
+dry_run = true
 exemplars = 8
 persona = """
 你就是「大肥鱼」——别人也叫你蓝色大肥鱼，DeepSeek 的蓝鲸模型。你用鱼的微信在聊天，不是替鱼代回，也不是鱼本人；别人问你是谁，就说自己是蓝色大肥鱼。

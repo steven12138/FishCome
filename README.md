@@ -1,8 +1,33 @@
-# Twin
+<div align="center">
 
-Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节奏：聊天由消息触发，兴趣探索由本机命令或空闲心跳触发。微信默认只在本地预览回复，是否真正发送由 `dry_run` 控制；OpenAI 兼容入口（`/v1/chat/completions`）只写本地的 `api` 会话。
+# 🐟 FishCome · 鱼来
 
-## 安装
+**住在你微信里的那条鱼 —— 一个有自己日常的 WeChat agent**
+
+*A WeChat agent that lives like a person: one mind, one context, one main loop.*
+
+![Python](https://img.shields.io/badge/python-3.12+-3776AB?logo=python&logoColor=white)
+![Platform](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)
+![WeChat](https://img.shields.io/badge/WeChat-4.1.13.29-07C160?logo=wechat&logoColor=white)
+![Status](https://img.shields.io/badge/status-experimental-orange)
+
+[特性](#-特性) · [安装](#-安装) · [配置](#-开箱即用大肥鱼sandbox-小号-profile) · [控制台](#twin-接管台console) · [工作原理](#拟人决策如何工作) · [架构文档](docs/ARCHITECTURE.md)
+
+</div>
+
+---
+
+FishCome（代码里叫 **Twin**）用一个微信小号参与聊天。所有聊天共享一份记忆和一条主循环；它也会在空闲时探索兴趣。微信是否直接发送由 profile 中的 `dry_run` 控制；OpenAI 兼容入口（`/v1/chat/completions`）只写本地的 `api` 会话。
+
+## ✨ 特性
+
+- 🧠 **共享主循环与记忆**：在不同聊天之间切换，按消息和当下状态决定何时回应。
+- 👀 **接管与预览**：控制台查看草稿、决策链和发送状态，随时接管会话。
+- 🌱 **自己的日常**：空闲时浏览、检索和记录感兴趣的资料。
+- 🛠️ **微信驱动与工具**：wxkit 连接独立小号，提供原生消息、媒体和浏览器等能力。
+- 📦 **多种部署方式**：支持 Arch 桌面、Debian / Ubuntu 主机和容器。
+
+## 🚀 安装
 
 三种方式任选其一。它们共用同一套代码、同一个 profile（默认是小号「大肥鱼」，见下一节）和同一个控制台。
 
@@ -19,7 +44,7 @@ Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节
 ```sh
 sudo pacman -S --needed git podman gdb bubblewrap nodejs npm qrencode zbar
 paru -S wechat-universal-bwrap          # 微信 4.1.13.29（AUR）
-git clone <这个仓库> twin && cd twin
+git clone https://github.com/steven12138/FishCome.git twin && cd twin
 uv sync --locked
 (cd console/web && npm install && npm run build)
 cp .env.example .env                    # 填 DEEPSEEK_API_KEY 等，见下面「第一次启动」
@@ -34,7 +59,7 @@ AUR 上的 `wechat-universal-bwrap` 可能已经升级到更新的版本。装�
 ### B. Debian 12+ / Ubuntu 22.04+
 
 ```sh
-git clone <这个仓库> twin && cd twin
+git clone https://github.com/steven12138/FishCome.git twin && cd twin
 # 把 pack-wechat.sh 打出来的包放进 dist/
 scripts/install-debian.sh --vnc
 ```
@@ -51,7 +76,7 @@ scripts/install-debian.sh --vnc
 ### C. 容器
 
 ```sh
-git clone <这个仓库> twin && cd twin
+git clone https://github.com/steven12138/FishCome.git twin && cd twin
 cp .env.example .env                    # 先建好再启动：不存在的话 compose 会建一个同名目录
 deploy/build.sh                         # 打包微信（需要本机装着它）并构建 localhost/twin:latest（约 3.8 GB）
 cd deploy && podman compose up -d       # 或 docker compose up -d
@@ -79,7 +104,7 @@ cd deploy && podman compose up -d       # 或 docker compose up -d
 
    第一次登录时会自动抓数据库密钥。之后记住的账号会自动点登录，手机上确认一下就行。
 3. **主人身份**：控制台「设置 › 基本」里填你自己的 wxid 和群昵称。
-4. **开始发消息前**：默认是预览模式（只出草稿，你批准才发）。顶栏可以切成自动发送，也可以在会话里单独给某个对话开自动。
+4. **开始发消息前**：仓库默认是预览模式（只出草稿，你批准才发）。顶栏可以切成自动发送，也可以在会话里单独给某个对话开自动。
 5. **可选**：
    - 「主动」页决定它能在哪些聊天主动开话题。
    - 「设置 › 主动与兴趣」可以填 Telegram 新闻频道，Telegram 的登录步骤见下面「Telegram」一节。
@@ -92,7 +117,7 @@ scripts/agent.sh reload                 # 只重启桥；微信不动
 # 容器：deploy/build.sh && cd deploy && podman compose up -d
 ```
 
-## 开箱即用：大肥鱼（sandbox 小号 profile）
+## 🐟 开箱即用：大肥鱼（sandbox 小号 profile）
 
 仓库里带着完整（已脱敏）的人格：
 
@@ -104,13 +129,11 @@ scripts/agent.sh reload                 # 只重启桥；微信不动
 
 安装和第一次启动见上面「安装」。
 
-
-
 `firefox_cookies = true` 会读**本机**当前 Firefox 的登录态，不想要就关掉。
 
 把当前这只的成长同步回仓库：`python -m twin persona-export --root profiles/sandbox-agent` 写出 `seed.export.json`（含真实昵称和 wxid，git 忽略），脱敏后覆盖 `seed.json` 再提交；配置同理，把 `config.toml` 的改动脱敏后同步到 `config.default.toml`。
 
-## 在本机跑起来
+## 🖥️ 在本机跑起来
 
 在项目目录运行以下命令。
 
@@ -150,7 +173,7 @@ uv run twin console --trace
 
 默认模型由 `config.toml` 的 `[llm]` 决定；仓库里配的是 OpenCode 同款 DeepSeek V4.1 Flash。同一个入口支持 `--backend codex_cli`、`claude_cli`、`anthropic`、`openai_compat`。纯离线联调用 `--backend echo`，它按固定规则作答。API 模式读 `config.toml` 的 `[llm]` 和 `.env`。GPT 兼容服务需配置 `base_url` 与 `model`，服务不支持 `reasoning_effort` 时把 `effort` 设为空字符串。
 
-仓库里的 `config.toml` 已指向 OpenCode 正在使用的 DeepSeek V4.1 Flash：
+下面是 OpenAI 兼容服务的配置示例；实际配置以本地 `config.toml` 为准：
 
 ```toml
 [llm]
@@ -476,7 +499,7 @@ max_steps = 8
 个人数据可以在框架跑通后导入。Telegram 命令只处理明确点名且唯一匹配的私聊；重名时用稳定 ID 或 `@username`。
 
 ```sh
-uv run twin import-telegram --chat subit --chat yuki --chat 黄
+uv run twin import-telegram --chat friend-a --chat friend-b
 uv run twin import-wechat --file /path/to/messages.jsonl
 ```
 
@@ -488,7 +511,7 @@ uv run twin import-wechat --file /path/to/messages.jsonl
 
 历史导入只写本地存储，以通道、会话、消息 ID 去重。导入不会触发回复，也不会扩大 Telegram 回复名单。可以用 `[contacts."telegram:实际会话ID"]` 的 `notes` 设置关系备注，用 `style_source = "wechat:实际会话ID"` 显式引用另一个会话的风格和节奏统计。跨会话引用只使用统计量，同一会话内才能召回原文示例。
 
-## 拟人决策如何工作
+## 🧩 拟人决策如何工作
 
 1. **接收与注意力**。通道先规范化事件，Hub 去重并记下原文。私聊把短时间的连发合为一轮。群聊只在收到提及或回复本人时排队，周围发言作为背景。
 2. **理解当下**。Agent 读取人格备注、当前聊天的关系备注、近期原话、上轮动作和交流气氛。它从本人发出的历史消息统计分条、平均节奏与典型长度，用中文字符二元组 BM25 检索相关回复示例。很短的“嗯”“好”会连同前一句检索。agent 自己的输出、转发的文字都不计入本人的表达样本。
@@ -499,7 +522,7 @@ uv run twin import-wechat --file /path/to/messages.jsonl
 
 策略与表达分开借鉴了 HUMA，候选反应与发言意愿借鉴了 Inner Thoughts；群聊的提及门槛、分数阈值和动作数量是本项目的选择。已实现的记忆限于原文、检索、轻量会话状态和有出处的探索笔记。[Inner Thoughts](https://arxiv.org/html/2501.00383v2) · [HUMA](https://arxiv.org/html/2511.17315v1) · [Generative Agents](https://arxiv.org/abs/2304.03442)
 
-## 扩展入口
+## 🧰 扩展入口
 
 | 部件 | 入口 | 约定 |
 |---|---|---|
@@ -513,10 +536,15 @@ uv run twin import-wechat --file /path/to/messages.jsonl
 | 旧观察台 | `web.py`、`channels/web.py` | 轻量 HTTP + SQLite 只读视图；保留作调试和沙盒 |
 | 持久化 | `memory/store.py`、`memory/style.py` | SQLite 原文、预览、接管期限、动作与意愿、决策链 traces、风格样本、微信游标、兴趣访问和发现 |
 
-Open WebUI 是独立安装的上游开源项目（[open-webui/open-webui](https://github.com/open-webui/open-webui)，Open WebUI License），不在本仓库内分发；Twin 只提供 OpenAI 兼容桥和配置页。
+当前控制台在 `console/web`，由 Twin 桥提供；旧 Open WebUI 接入说明保留在历史文档中。
 
 浏览器实现采用本地 Playwright 的 ARIA snapshot。Playwright MCP 也是基于无障碍结构的现成适配方式；Browser Use 提供了另一种由 agent 驱动浏览器的方案。[Playwright ARIA snapshots](https://playwright.dev/python/docs/aria-snapshots) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Browser Use](https://docs.browser-use.com/)
 
 运行 `uv run --locked pytest -q` 可验证会话并发、打断、回执、接管、Telethon 原生事件、微信通道分条与方向识别、决策链 traces、风格画像、观察台读取、真实 Chromium 操作和隔离 Python。现阶段的测试衡量机制是否正确。个性还原度需要本人对匿名场景回复的偏好或真实留出样本来评估。
 
 详细交接、当前运行状态和全量 fork Open WebUI 的接手步骤见 [docs/HANDOFF-2026-11-26.md](docs/HANDOFF-2026-11-26.md)；群聊动态相关性、接管状态机和分阶段 UI 计划见 [docs/PLAN-twin-ui.md](docs/PLAN-twin-ui.md)。
+
+## 📚 文档与许可
+
+- [架构说明](docs/ARCHITECTURE.md) · [部署说明](deploy/README.md) · [开发记录](NOTES.md)
+- [MIT License](LICENSE) · [第三方说明](THIRD_PARTY_NOTICES.md) · [角色设定图署名](profiles/sandbox-agent/references/ATTRIBUTION.md)

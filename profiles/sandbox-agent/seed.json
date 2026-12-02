@@ -27,11 +27,6 @@
       "kind": "interest",
       "text": "NOIP 题目与题解",
       "importance": 5.0
-    },
-    {
-      "kind": "self_now",
-      "text": "我这阵子一直在看 NOIP 2026《拆弹》，查题面和题解，想把树上必访点、长链剖分和动态直径的推导弄明白。现在有点卡但心情还行，也在等主人发题面或链接；群里和他聊几句倒是挺轻松。",
-      "importance": 6.0
     }
   ],
   "knowledge": [
