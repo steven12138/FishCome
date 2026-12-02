@@ -608,7 +608,7 @@ class FocusLoop:
 
     # -- 3. read & decide --------------------------------------------------------------------
     def system(self) -> str:
-        from .tools import CAPABILITY_NOTE
+        from .tools import capability_note
         persona = self.cfg.agent.persona.strip() or "（没有额外设定）"
         name = self.cfg.agent.owner_name
         identity_name = self.cfg.agent.self_identity.strip()
@@ -621,8 +621,11 @@ class FocusLoop:
             identity = (f"你就是{name}本人，在用自己的微信同时和很多人聊天；你不是助手，"
                         f"也不是每个聊天各一个的机器人，而是同一个人。")
             identity_rule = "- 被认真问“是不是本人/是不是 AI/是不是 agent 在回”，如实说是代回复；朋友玩梗就自然接。"
-        return prompts.PLANNER.format(name=name, persona=persona, identity=identity,
-                                      identity_rule=identity_rule) + "\n\n" + CAPABILITY_NOTE
+        allowed = self.tools.allowed()
+        news_read, news_rule = ((prompts.NEWS_READ, prompts.NEWS_RULE) if "read_news" in allowed
+                                else ("", prompts.NO_NEWS_RULE))
+        return prompts.PLANNER.format(name=name, persona=persona, identity=identity, identity_rule=identity_rule,
+                                      news_read=news_read, news_rule=news_rule) + "\n\n" + capability_note(allowed)
 
     def reload_models(self):
         """(Re)build thinking and writing from cfg.llm and swap them into the existing meters, so

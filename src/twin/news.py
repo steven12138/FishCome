@@ -33,6 +33,13 @@ def configured(cfg) -> bool:
     return bool(getattr(cfg.telegram, "news_channels", None))
 
 
+def connected(hub) -> bool:
+    """Channels are configured *and* the logged-in Telegram account found at least one of them:
+    only then is there anything for read_news to read."""
+    reader = getattr(hub, "news", None)
+    return bool(reader is not None and reader.ready and configured(reader.cfg))
+
+
 def unread(store, limit: int = 8, since: float = 0.0) -> list[dict]:
     ensure_schema(store)
     rows = store.db.execute(
@@ -67,6 +74,7 @@ class TelegramNews:
         self.client = client          # the Telegram channel's client when that runs in this process
         self.channels: list[tuple[object, str, str]] = []    # (entity, title, username)
         self.error = ""
+        self.ready = False            # logged in and following at least one channel
 
     async def _resolve(self, client):
         from telethon import utils
@@ -93,6 +101,8 @@ class TelegramNews:
                 continue
             found.append((entity, utils.get_display_name(entity) or want, getattr(entity, "username", "") or ""))
         self.channels = found
+        if wanted and not found:
+            self.error = "一个频道都没找到：用 @用户名、t.me 链接，或频道在你 Telegram 列表里显示的名字"
         log.info("news: following %s", ", ".join(t for _, t, _ in found) or "nothing")
 
     async def _fetch(self, client, entity, title: str, username: str):
@@ -126,14 +136,14 @@ class TelegramNews:
             await client.connect()
         else:
             client = self.client
-            while not client.is_connected():
-                await asyncio.sleep(5)
+            await client.connect()       # no-op when the channel already connected the shared client
         try:
             if not await client.is_user_authorized():
-                self.error = "Telegram 还没登录：uv run twin telegram-login"
+                self.error = "Telegram 还没登录：在控制台「Telegram」页登录"
                 log.warning("news: %s", self.error)
                 return
             await self._resolve(client)
+            self.ready = bool(self.channels)
             while True:
                 for entity, title, username in self.channels:
                     try:
@@ -144,5 +154,6 @@ class TelegramNews:
                     self.store.db.execute("DELETE FROM news_posts WHERE ts < ?", (time.time() - KEEP_SECONDS,))
                 await asyncio.sleep(POLL_SECONDS)
         finally:
+            self.ready = False
             if own:
                 await client.disconnect()

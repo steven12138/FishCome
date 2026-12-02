@@ -19,6 +19,30 @@ from .takeover import TakeoverGate
 log = logging.getLogger(__name__)
 
 
+async def supervise_channel(channel, hub):
+    """Restart a failed channel task without taking the local bridge offline."""
+    delay = 2
+    logger = log
+    while not hub.closed:
+        started = time.monotonic()
+        try:
+            await channel.run(hub)
+            if hub.closed:
+                return
+            raise RuntimeError("通道任务意外退出")
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if time.monotonic() - started > 60:
+                delay = 2
+            hub.channel_errors[channel.name] = (
+                f"{type(error).__name__}: {error}，{delay} 秒后重新连接")
+            logger.exception("channel %s stopped; retry in %ss", channel.name, delay)
+            await asyncio.sleep(delay)
+            hub.channel_errors.pop(channel.name, None)
+            delay = min(30, delay * 2)
+
+
 class Hub:
     def __init__(self, agent: Agent, channels: list[Channel], output: Callable[[str], None] = print,
                  gate: TakeoverGate | None = None):
@@ -53,6 +77,7 @@ class Hub:
             from .focus.loop import FocusLoop
             self.focus = FocusLoop(self)
         self.news = None        # Telegram news channels reader (news.py), when configured
+        self.telegram = None    # channels.telegram_setup.TelegramSetup in the bridge: owns Telegram (login, channel, news)
         self.closed = False
         self._tasks: set[asyncio.Task] = set()
 
@@ -74,7 +99,9 @@ class Hub:
             if self.agent.cfg.agent.python_tools:
                 jobs.append(self._python_base())
             from . import news
-            if news.configured(self.agent.cfg):
+            if self.telegram is not None:
+                jobs.append(self.telegram.run())
+            elif news.configured(self.agent.cfg):
                 telegram = self.channels.get("telegram")     # same session file: share its client
                 self.news = news.TelegramNews(self.agent.cfg, self.agent.store,
                                               getattr(telegram, "client", None))

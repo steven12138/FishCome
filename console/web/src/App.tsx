@@ -1,6 +1,6 @@
 // Twin takeover console: every chat the agent may answer, what it is doing, why (full decision
 // chain per turn), and the owner's controls.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { twin, twinBase, refreshTwin, startPolling, setSelected, setTab as storeTab, useTwin, clock } from './lib/twin';
 import { ConfirmDialog, Tooltip, errText } from './components/ui';
@@ -13,9 +13,10 @@ import LoopPanel from './components/LoopPanel';
 import MemoryPanel from './components/MemoryPanel';
 import InitiativePanel from './components/InitiativePanel';
 import WeChatPanel from './components/WeChatPanel';
+import TelegramPanel from './components/TelegramPanel';
 import TakeoverPrompt from './components/TakeoverPrompt';
 
-type Tab = 'chats' | 'loop' | 'life' | 'memory' | 'initiative' | 'wechat' | 'status' | 'settings';
+type Tab = 'chats' | 'loop' | 'life' | 'memory' | 'initiative' | 'wechat' | 'telegram' | 'status' | 'settings';
 const TABS: [Tab, string][] = [
 	['chats', '会话'],
 	['loop', '主循环'],
@@ -23,6 +24,7 @@ const TABS: [Tab, string][] = [
 	['memory', '记忆'],
 	['initiative', '主动'],
 	['wechat', '微信'],
+	['telegram', 'Telegram'],
 	['status', '状态'],
 	['settings', '设置']
 ];
@@ -46,6 +48,7 @@ export default function App() {
 	const mobile = useMobile();
 	const tab = useTwin((s) => s.tab) as Tab;
 	const [confirmLive, setConfirmLive] = useState(false);
+	const channelErrors = useRef(new Map<string, string>());
 	const [notifyPermission, setNotifyPermission] = useState<string>(
 		typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
 	);
@@ -53,6 +56,15 @@ export default function App() {
 	const setTab = (t: Tab) => storeTab(t);
 
 	useEffect(() => startPolling(), []);
+	useEffect(() => {
+		for (const channel of inbox?.channels ?? []) {
+			const error = channel.error || '';
+			if (error && channelErrors.current.get(channel.name) !== error) {
+				toast.error(`${channel.name === 'wechat' ? '微信' : channel.name}连接失败：${error}`, { duration: 12000 });
+			}
+			channelErrors.current.set(channel.name, error);
+		}
+	}, [inbox?.channels]);
 
 	const chats = inbox?.chats ?? [];
 	const current = selected ? chats.find((c) => c.channel === selected.channel && c.chat === selected.chat) ?? null : null;
@@ -243,6 +255,7 @@ export default function App() {
 					{tab === 'memory' && <MemoryPanel />}
 					{tab === 'initiative' && <InitiativePanel />}
 					{tab === 'wechat' && <WeChatPanel />}
+					{tab === 'telegram' && <TelegramPanel />}
 					{tab === 'status' && <StatusPanel inbox={inbox} />}
 					{tab === 'settings' && <SettingsPanel />}
 				</div>

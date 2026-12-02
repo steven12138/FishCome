@@ -194,11 +194,12 @@ SCHEMA: tuple[Section, ...] = (
         Field("firefox_cookies", "bool", "浏览器用我 Firefox 的登录", "把你 Firefox 里的 cookie 借给 agent 的浏览器（知乎、小红书、B 站等直接是登录状态）；Firefox 里的 cookie 变了一分钟内跟上。"),
         Field("firefox_profile", "str", "Firefox profile", "留空自动选最近在用的那个；也可以填目录或 profiles.ini 里的名字。"),
     )),
-    Section("telegram", "Telegram 新闻频道", (
+    Section("telegram", "Telegram", (
+        Field("reply_chats", "lines", "参与的聊天（一行一个）",
+              "数字 id 或 @用户名。只有这些聊天会自动回复；别的私聊和群消息只记下来。"),
         Field("news_channels", "lines", "空闲时看的频道（一行一个）",
-              "@用户名、t.me 链接、数字 id，或者频道在你 Telegram 列表里显示的名字（如 风向旗）。只读不发；"
-              "要先 uv run twin telegram-login 登录（.env 里要有 id= 和 hash=）。", restart=True),
-    )),
+              "@用户名、t.me 链接、数字 id，或者频道在你 Telegram 列表里显示的名字（如 风向旗）。只读不发。"),
+    ), help="登录和开关在控制台「Telegram」页；保存后马上生效，不用重启。"),
 )
 
 _PAGE_OF = {"wechat": "wechat", "telegram": "initiative", "mind": "talk", "groups": "talk",

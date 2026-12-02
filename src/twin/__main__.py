@@ -12,7 +12,7 @@ from wxkit.native import NativeError
 
 from .channels.wechat import WeChat, instance_for, native_for
 from .config import load_config
-from .hub import Hub
+from .hub import Hub, supervise_channel
 from .interests import Interests
 from .llm import build_llm
 from .memory.store import Store
@@ -31,6 +31,8 @@ def wechat_channel(cfg, store, source):
 def server_channels(cfg, store, requested: list[str] | None, base) -> list:
     """The in-process channel plus whichever real channels this server should run."""
     channels = [base]
+    if requested == ["none"]:
+        return channels
     requested = requested or [name for name, enabled in (("wechat", cfg.wechat.enabled),
                                                          ("telegram", cfg.telegram.enabled)) if enabled]
     for name in dict.fromkeys(requested):
@@ -44,30 +46,6 @@ def server_channels(cfg, store, requested: list[str] | None, base) -> list:
     if len({c.name for c in channels}) != len(channels):
         raise ValueError("请选择一种微信收件方式")
     return channels
-
-
-async def supervise_channel(channel, hub):
-    """Restart a failed channel task without taking the local bridge offline."""
-    delay = 2
-    logger = logging.getLogger(__name__)
-    while not hub.closed:
-        started = time.monotonic()
-        try:
-            await channel.run(hub)
-            if hub.closed:
-                return
-            raise RuntimeError("通道任务意外退出")
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            if time.monotonic() - started > 60:
-                delay = 2
-            hub.channel_errors[channel.name] = (
-                f"{type(error).__name__}: {error}，{delay} 秒后重新连接")
-            logger.exception("channel %s stopped; retry in %ss", channel.name, delay)
-            await asyncio.sleep(delay)
-            hub.channel_errors.pop(channel.name, None)
-            delay = min(30, delay * 2)
 
 
 async def remember(cfg, agent: Agent, chats: list[str] | None):
@@ -227,9 +205,15 @@ async def run(args):
             lock.flush()
             cfg._wechat_lock = lock
 
-        channels = server_channels(cfg, store, args.channel, API())
+        # Telegram is run by the console's setup (keys, login, on/off without a restart), not here.
+        requested = args.channel or [name for name, on in (("wechat", cfg.wechat.enabled),) if on]
+        if "telegram" in requested:
+            cfg.telegram.enabled = True
+        channels = server_channels(cfg, store, [c for c in requested if c != "telegram"] or ["none"], API())
         from .takeover import TakeoverGate
+        from .channels.telegram_setup import TelegramSetup
         hub = Hub(agent, channels, gate=TakeoverGate(hold_seconds=cfg.wechat.confirm_seconds))
+        hub.telegram = TelegramSetup(hub)
         tasks: list[asyncio.Task] = [hub.start_heartbeat()]
 
         port = args.port or 8766
@@ -243,6 +227,7 @@ async def run(args):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await hub.telegram.close()
             await hub.close()
             for channel in channels:
                 if hasattr(channel, "close"):

@@ -269,6 +269,8 @@ class Bridge:
         self.app.post("/api/wechat/sandbox")(self.api_wechat_sandbox_action)
         self.app.get("/api/wechat/qr.png")(self.api_wechat_qr)
         self.app.get("/api/wechat/screen.png")(self.api_wechat_screen)
+        self.app.get("/api/telegram")(self.api_telegram)
+        self.app.post("/api/telegram")(self.api_telegram_action)
         from .brain import mount as mount_brain
         mount_brain(self.app, hub.brain)
         self.app.post("/api/settings")(self.api_save_settings)
@@ -342,6 +344,7 @@ class Bridge:
             gate.watch()
         return {"chats": self.hub.inbox(), "takeover": gate.snapshot() if gate else None,
                 "dry_run": self.cfg.agent.dry_run, "preview_only": self.preview_only(), "time": time.time(),
+                "channels": self._channel_statuses(),
                 "errors": self.store.recent_errors(3, since=time.time() - 600),
                 "paused_for": round(max(0.0, self.hub.mind.paused_until - time.time())),
                 "alerts": self.store.owner_alerts(True, 10),
@@ -705,6 +708,19 @@ class Bridge:
             return {"models": sorted(i for i in ids if i)[:300]}
         return await self._control(request, act)
 
+    # -- Telegram: app keys, login and on/off from the console (channels/telegram_setup.py) ----------
+    async def api_telegram(self):
+        if self.hub.telegram is None:
+            return JSONResponse({"ok": False, "error": "这个进程不管 Telegram（用 twin api 启动）"}, status_code=400)
+        return self.hub.telegram.status()
+
+    async def api_telegram_action(self, request: Request):
+        async def act(body):
+            if self.hub.telegram is None:
+                raise ValueError("这个进程不管 Telegram（用 twin api 启动）")
+            return await self.hub.telegram.action(body)
+        return await self._control(request, act)
+
     # -- the WeChat client itself (wxkit sandbox): status, login, start/stop, screen -------------------
     def _sandbox(self):
         instance = str(self.cfg.wechat.instance or "host")
@@ -1025,6 +1041,8 @@ class Bridge:
             llm = build_llm(replace(self.cfg, llm=replace(self.cfg.llm, **checked.values["llm"])))
         settings.persist(self.cfg.root, checked.values)
         result = settings.apply(self.cfg, updates)
+        if self.hub.telegram is not None and any(name.startswith("telegram.") for name in result.changed):
+            asyncio.create_task(self.hub.telegram.restart())    # new reply chats / news channels, no restart
         if any(name.startswith("llm.") for name in result.changed):
             self.hub.agent.llm = llm
             focus = getattr(self.hub, "focus", None)
@@ -1054,7 +1072,7 @@ class Bridge:
         return {"turn_id": id, "stages": stages,
                 "text": "".join(format_stage(stage) for stage in traces)}
 
-    async def api_status(self):
+    def _channel_statuses(self):
         channels = []
         for name, channel in self.hub.channels.items():
             if name in self.store.SYNTHETIC:
@@ -1063,6 +1081,10 @@ class Bridge:
             if error := self.hub.channel_errors.get(name):
                 info.update(ready=False, error=error)
             channels.append({"name": name, **info})
+        return channels
+
+    async def api_status(self):
+        channels = self._channel_statuses()
         llm = self.cfg.llm
         gate = self.hub.gate
         focus = self.hub.focus

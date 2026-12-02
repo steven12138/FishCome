@@ -252,8 +252,8 @@ DISCOVER = _fn("discover_tools", (
 # Capability groups behind discover_tools (OpenAI-style namespaces); each loads as a whole.
 CATALOG: dict[str, dict] = {
     "web": {"tools": ["web_lookup", "browse", "read_news"],
-            "about": "读网页原文、打开链接、一步步操作网页（已登录知乎/小红书/B站）、刷关注的 Telegram 新闻频道",
-            "words": "网页 链接 网站 文章 原文 打开 浏览 读 页面 github 网址 新闻 频道 telegram tg 电报"},
+            "about": "读网页原文、打开链接、一步步操作网页（已登录知乎/小红书/B站）",
+            "words": "网页 链接 网站 文章 原文 打开 浏览 读 页面 github 网址 新闻"},
     "python": {"tools": ["python"], "about": "执行代码、精确计算、验证程序、处理数据",
                "words": "代码 程序 运行 执行 报错 计算 算 数学 方程 矩阵 特征值 统计 数据 乘 除 积分 python 脚本 函数"},
     "social": {"tools": ["list_chats", "open_chat", "search_messages"], "about": "看别的聊天、跨聊天搜消息、去别的聊天说话",
@@ -263,9 +263,17 @@ CATALOG: dict[str, dict] = {
 # Deeper tools: loaded by a real signal (python reported a missing module / broken env).
 DEEP = {"python_env": ["pip_install", "python_reset"]}
 
-CAPABILITY_NOTE = ("除了常用工具，你还有这些能力，需要时先用 discover_tools 打开：" +
-                   "；".join(f"{k}（{v['about']}）" for k, v in CATALOG.items()) +
-                   "。日常聊天通常用不到额外工具。")
+# Said only while the Telegram news reader is connected (read_news allowed); otherwise no Telegram at all.
+NEWS_ABOUT, NEWS_WORDS = "、刷关注的 Telegram 新闻频道", " 频道 telegram tg 电报"
+
+
+def about(group: str, allowed: set[str]) -> str:
+    return CATALOG[group]["about"] + (NEWS_ABOUT if group == "web" and "read_news" in allowed else "")
+
+
+def capability_note(allowed: set[str]) -> str:
+    return ("除了常用工具，你还有这些能力，需要时先用 discover_tools 打开：" +
+            "；".join(f"{k}（{about(k, allowed)}）" for k in CATALOG) + "。日常聊天通常用不到额外工具。")
 
 
 def _grams(text: str) -> Counter:
@@ -308,7 +316,8 @@ class Toolbox:
             names |= {"send_meme", "save_meme"}
         if self.cfg.wechat.cat_mode_enabled:
             names.add("cat_mode")
-        if getattr(self.cfg.telegram, "news_channels", None):
+        from .. import news
+        if news.connected(self.hub):        # logged in and following something: not just configured
             names.add("read_news")
         return names
 
@@ -330,19 +339,20 @@ class Toolbox:
         group = category if category in CATALOG else ""
         if not group and need:
             want = _grams(need)
-            scored = sorted(((sum((want & _grams(v["about"] + " " + v["words"])).values()), k)
+            scored = sorted(((sum((want & _grams(about(k, allowed) + " " + v["words"]
+                                                 + (NEWS_WORDS if k == "web" and "read_news" in allowed else ""))).values()), k)
                              for k, v in CATALOG.items()), reverse=True)
             group = scored[0][1] if scored and scored[0][0] > 0 else ""
         if not group:
             return {"error": "说说是哪一组（web / python / social / creative）或者想做什么",
-                    "groups": {k: v["about"] for k, v in CATALOG.items()}}
+                    "groups": {k: about(k, allowed) for k in CATALOG}}
         names = [n for n in CATALOG[group]["tools"] if n in allowed]
         if not names:
             return {"error": f"{group} 这组能力现在没开（设置里关着）"}
         for n in names:
             if n not in self.loop.loaded_tools:
                 self.loop.loaded_tools.append(n)
-        return {"result": f"已打开 {group}：{CATALOG[group]['about']}，下一步就能用",
+        return {"result": f"已打开 {group}：{about(group, allowed)}，下一步就能用",
                 "tools": {n: self.ALL[n]["function"]["description"].split("\n")[0] for n in names}}
 
     def load_deep(self, group: str):

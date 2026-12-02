@@ -1,6 +1,7 @@
 """Telethon user-session adapter. Login is a separate, interactive operation."""
 
 import asyncio
+import json
 from collections import defaultdict
 
 from telethon import TelegramClient, events, types, utils
@@ -10,25 +11,50 @@ from ..events import Message
 from .base import Inbox
 
 
-def _app_keys(cfg: Config) -> tuple[str | None, str | None]:
-    """The Telegram app id/hash: this profile's .env, else the project's (a profile such as
-    profiles/sandbox-agent has none of its own). Only the app keys are shared; the login
-    session stays in each profile's data directory."""
+APP_FILE = "data/telegram-app.json"     # app keys saved from the console (the .env may be read-only)
+
+
+def app_keys(cfg: Config) -> tuple[str | None, str | None, str]:
+    """The Telegram app id/hash and where they came from: the environment or this profile's .env,
+    else the project's (a profile such as profiles/sandbox-agent has none of its own), else what
+    the console saved. Only the app keys are shared; the login session stays in each profile's
+    data directory."""
     api_id, api_hash = cfg.secret("TELEGRAM_API_ID"), cfg.secret("TELEGRAM_API_HASH")
     for folder in [cfg.root, *cfg.root.parents]:
         if api_id and api_hash:
-            break
+            return api_id, api_hash, "env"
         env = load_env(folder / ".env")
         api_id, api_hash = api_id or env.get("TELEGRAM_API_ID"), api_hash or env.get("TELEGRAM_API_HASH")
         if (folder / "pyproject.toml").exists():
             break
-    return api_id, api_hash
+    if api_id and api_hash:
+        return api_id, api_hash, "env"
+    try:
+        saved = json.loads((cfg.root / APP_FILE).read_text(encoding="utf-8"))
+        if saved.get("api_id") and saved.get("api_hash"):
+            return str(saved["api_id"]), str(saved["api_hash"]), "console"
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None, None, ""
+
+
+def save_app_keys(cfg: Config, api_id: str | None, api_hash: str | None):
+    """Write (or with None, remove) the console's copy of the app keys, readable only by this user."""
+    path = cfg.root / APP_FILE
+    if api_id is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.touch(mode=0o600)
+    temp.write_text(json.dumps({"api_id": api_id, "api_hash": api_hash}), encoding="utf-8")
+    temp.replace(path)
 
 
 def client_for(cfg: Config) -> TelegramClient:
-    api_id, api_hash = _app_keys(cfg)
+    api_id, api_hash, _ = app_keys(cfg)
     if not api_id or not api_hash:
-        raise ValueError("Set id= and hash= in .env first")
+        raise ValueError("还没有 Telegram 应用的 api_id / api_hash：在控制台「Telegram」页填写，或写进 .env（id= / hash=）")
     session = cfg.root / cfg.telegram.session
     session.parent.mkdir(parents=True, exist_ok=True)
     return TelegramClient(str(session), int(api_id), api_hash, sequential_updates=True)
@@ -45,11 +71,13 @@ def normalize(msg, *, group: bool, reply_to_me: bool = False, by_agent: bool = F
 class Telegram:
     name = "telegram"
 
-    def __init__(self, client: TelegramClient, peers: list[str]):
+    def __init__(self, client: TelegramClient, peers: list[str], owns_client: bool = True):
         self.client, self.peers = client, peers
+        self.owns_client = owns_client    # False: the console's shared client (login, news) stays connected
         self.allowed: set[str] = set()
         self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.owner_id = 0
+        self.me = ""
         self.ready = False
         self.titles: dict[str, str] = {}
 
@@ -95,8 +123,10 @@ class Telegram:
         await self.client.connect()
         try:
             if not await self.client.is_user_authorized():
-                raise ValueError("Telegram requires interactive login: uv run twin telegram-login")
-            self.owner_id = (await self.client.get_me()).id
+                raise ValueError("Telegram 还没登录：在控制台「Telegram」页登录（或 uv run twin telegram-login）")
+            me = await self.client.get_me()
+            self.owner_id = me.id
+            self.me = utils.get_display_name(me) + (f" @{me.username}" if me.username else "")
             await self.resolve()
             self.ready = True
             async def message(event):
@@ -113,10 +143,17 @@ class Telegram:
                 self.client.remove_event_handler(message)
                 self.client.remove_event_handler(typing)
         finally:
-            await self.client.disconnect()
+            self.ready = False
+            if self.owns_client:
+                await self.client.disconnect()
+
+    def stop(self):
+        """Switched off from the console: nothing in reach until it runs again."""
+        self.ready = False
+        self.allowed.clear()
 
     def status(self) -> dict:
-        return {"ready": self.ready, "chats": [{"chat": c, "title": self.titles.get(c, c)}
+        return {"ready": self.ready, "account": self.me, "chats": [{"chat": c, "title": self.titles.get(c, c)}
                                                for c in sorted(self.allowed)],
                 "configured": [str(p) for p in self.peers]}
 

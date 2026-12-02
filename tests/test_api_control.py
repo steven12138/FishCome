@@ -66,6 +66,15 @@ async def test_guard_refuses_cross_site_and_rebinding(env):
     assert r.status_code == 200
 
 
+async def test_inbox_exposes_channel_connection_error(env):
+    client, hub, *_ = env
+    hub.channel_errors["wechat"] = "NativeError: sqlcipher failed"
+    data = (await client.get("/api/inbox")).json()
+    assert data["channels"][0]["name"] == "wechat"
+    assert data["channels"][0]["error"] == "NativeError: sqlcipher failed"
+    assert data["channels"][0]["ready"] is False
+
+
 async def test_inbox_watch_preview_and_owner_reply(env):
     client, hub, store, channel = env
     store.add(Message("wechat", "peer", "1", "p", "小P", "在吗", ts=100, chat_title="小P"))

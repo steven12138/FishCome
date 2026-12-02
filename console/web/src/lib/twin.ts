@@ -66,6 +66,7 @@ export type TwinInbox = {
 	dry_run: boolean;
 	time: number;
 	errors?: TwinError[];
+	channels?: { name: string; ready?: boolean; error?: string }[];
 	paused_for?: number;
 	alerts?: { id: number; ts: number; channel: string; chat: string; title: string; reason: string; urgency: string; turn_id: string }[];
 	doing?: { activity?: string; note?: string; until?: string };
@@ -209,6 +210,8 @@ export const twin = {
 	wechat: () => call<TwinWeChat>('/api/wechat/sandbox'),
 	wechatAction: (body: { action?: string; config?: Record<string, unknown> }) =>
 		call<TwinWeChat>('/api/wechat/sandbox', body),
+	telegram: () => call<TwinTelegram>('/api/telegram'),
+	telegramAction: (body: { action: string; [key: string]: unknown }) => call<TwinTelegram>('/api/telegram', body),
 	initiative: () => call<TwinInitiative>('/api/initiative'),
 	setInitiative: (body: {
 		mode?: TwinInitiative['mode'];
@@ -265,6 +268,23 @@ export type TwinWeChat = {
 	can_vnc: boolean;
 	can_novnc: boolean;
 	novnc_public: string;
+};
+
+export type TwinTelegram = {
+	keys: boolean;
+	keys_source: '' | 'env' | 'console';
+	api_id: string;
+	authorized: boolean | null;
+	account: string;
+	step: '' | 'code' | 'password';
+	phone: string;
+	error: string;
+	enabled: boolean;
+	reply_chats: string[];
+	news_channels: string[];
+	channel: { running: boolean; ready: boolean; error: string; chats: { chat: string; title: string }[] };
+	news: { running: boolean; ready: boolean; following: string[]; error: string };
+	dry_run: boolean;
 };
 
 export type TwinInitiativeChat = {

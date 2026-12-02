@@ -24,6 +24,12 @@ export default function WeChatPanel() {
 	const [tick, setTick] = useState(Date.now());
 	const [draft, setDraft] = useState<Record<string, string | number>>({});
 	const [showVnc, setShowVnc] = useState(false);
+	// The screenshot costs the server an X capture + PNG encode every 4 s: let the owner switch it off.
+	const [shots, setShots] = useState(() => localStorage.getItem('twinWeChatShots') !== 'off');
+	const toggleShots = () => {
+		localStorage.setItem('twinWeChatShots', shots ? 'off' : 'on');
+		setShots(!shots);
+	};
 	const first = useRef(true);
 
 	useInterval(async () => {
@@ -152,7 +158,7 @@ export default function WeChatPanel() {
 							{box.keys?.missing?.length ? (
 								<span className="text-amber-600">缺 {box.keys.missing.join('、')}：重启后重新登录一次</span>
 							) : box.logged_in ? (
-								'齐了'
+								'未发现缺失'
 							) : (
 								'—'
 							)}
@@ -238,7 +244,13 @@ export default function WeChatPanel() {
 					<h3 className="text-base font-medium">屏幕</h3>
 					{virtual && box.running && (
 						<>
-							<button className="ml-auto h-9 rounded-lg border border-base-200 px-3 disabled:opacity-40 dark:border-base-700" disabled={!!busy} onClick={() => showVnc ? setShowVnc(false) : void openVnc()}>
+							{!showVnc && (
+								<label className="ml-auto flex items-center gap-1.5 text-[13px] text-base-500">
+									<input type="checkbox" className="h-4 w-4" checked={shots} onChange={toggleShots} />
+									自动截图
+								</label>
+							)}
+							<button className={`${showVnc ? 'ml-auto ' : ''}h-9 rounded-lg border border-base-200 px-3 disabled:opacity-40 dark:border-base-700`} disabled={!!busy} onClick={() => showVnc ? setShowVnc(false) : void openVnc()}>
 								{showVnc ? '关闭远程操作' : '开启远程操作（noVNC）'}
 							</button>
 						</>
@@ -255,6 +267,8 @@ export default function WeChatPanel() {
 							鼠标键盘直接操作微信。服务器上要先把 noVNC 端口 {box.novnc_port} 转到本机（ssh -L {box.novnc_port}:127.0.0.1:{box.novnc_port}）。
 						</div>
 					</>
+				) : !shots ? (
+					<div className="text-base-400">自动截图关着（省服务器资源）。要看就勾上「自动截图」，或开启远程操作。</div>
 				) : (
 					<>
 						<img
