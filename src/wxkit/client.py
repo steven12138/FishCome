@@ -381,6 +381,12 @@ class Message:
 
     reply = say
 
+    async def reply_quote(self, text: str, *mentions: "Contact | str") -> "Message | None":
+        """Reply to this message with it quoted above the text (right-click → Quote), optionally
+        @-ing group members. The message must still be on screen in the chat."""
+        ids = [m.id if isinstance(m, Contact) else m for m in mentions]
+        return await self.bot.say(self.raw.chat, text, mentions=ids, quote=self.raw.local_id)
+
     async def to_text(self) -> str:
         """A voice message's transcript (clicks "Convert to text" in the client if needed)."""
         if self.type() != MessageType.Audio:
@@ -784,9 +790,10 @@ class Bot:
 
     # -- sending ----------------------------------------------------------------------------
     async def say(self, to: str | Contact, something: "str | FileBox", *,
-                  mentions: list[str] | tuple[str, ...] = ()) -> Message | None:
+                  mentions: list[str] | tuple[str, ...] = (), quote: int | None = None) -> Message | None:
         """Send text (split into WeChat-sized bubbles) or a picture; returns the last sent row.
-        ``mentions`` (groups only: wxids or names) are real @ mentions on the first bubble."""
+        ``mentions`` (groups only: wxids or names) are real @ mentions on the first bubble;
+        ``quote`` (a message's local id in this chat) makes the first bubble a reply to it."""
         chat = to.id if isinstance(to, Contact) else to
         if isinstance(something, Contact):
             raise NotImplementedError("名片发送还不支持")
@@ -798,7 +805,8 @@ class Bot:
             last = None
             for index, piece in enumerate(chunk_text(str(something), MAX_TEXT)):
                 receipt = await asyncio.to_thread(self.native.send, chat, piece,
-                                                  mentions=list(mentions) if index == 0 else [])
+                                                  mentions=list(mentions) if index == 0 else [],
+                                                  quote=quote if index == 0 else None)
                 if not receipt.confirmed:
                     raise DeliveryError("微信没有返回匹配的回执，请核对聊天记录", code="unconfirmed")
                 last = Message(self, NativeMessage(chat, receipt.local_id, int(receipt.timestamp * 1000), piece,

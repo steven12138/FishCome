@@ -402,6 +402,7 @@ def run_test(config):
             insert_plain_text(input_data)
         else:
             set_editor_text(input_data)
+        verified = False
         try:
             validate_route()
             staged = editor_text()
@@ -418,7 +419,16 @@ def run_test(config):
             if not text_matches:
                 raise RuntimeError('The native draft or Send state did not match')
             print('NATIVE_DRAFT_VERIFIED', flush=True)
+            verified = True
         finally:
+            if not verified and config['mode'] == 'stage':
+                # The preflight saw an empty field, so whatever is there now is this attempt's own
+                # draft: leave nothing behind that would block every later send.
+                try:
+                    set_editor_text(shared_null)
+                    print('NATIVE_FAILED_DRAFT_CLEARED' if not editor_text() else 'NATIVE_FAILED_DRAFT_LEFT', flush=True)
+                except Exception as error:      # never mask the original failure
+                    print('NATIVE_FAILED_DRAFT_LEFT ' + str(error), flush=True)
             if config['mode'] == 'stage-check':
                 validate_route()
                 if editor_text() == marker:
@@ -472,9 +482,9 @@ def click_button(config):
         raise RuntimeError('The object is no longer a client button')
     data = pointer(button + 0x120)
     _, size, _, _, offset = struct.unpack('<iIIIq', read(data, 24))
-    if not 0 < size < 64 or not 0 < offset < 2**31:
+    if not 0 <= size < 64 or not 0 < offset < 2**31:
         raise RuntimeError('Unreadable button label')
-    label = read(data + offset, size * 2).decode('utf-16-le')
+    label = read(data + offset, size * 2).decode('utf-16-le') if size else ''     # icon buttons: ''
     if label not in config['labels']:
         raise RuntimeError(f'The button label changed to {label!r}')
     attributes = word(pointer(button + 0x28) + 8)
@@ -511,3 +521,141 @@ def click_button(config):
         print('NATIVE_BUTTON_CLICK_RETURNED', flush=True)
     finally:
         call(0xA66E220, 'void', ('void *',), (argv,))
+
+
+# -- message context menu (quote …) and the pending-quote bar -------------------------------------
+XMENU, XMENU_VIEW, COMPOSE_REFER = 0xA875B10, 0xA875FD8, 0xA6957F0
+XMENU_CTOR = 0x5FDC4B0              # mmui::XMenu::XMenu
+SHOW_BUBBLE_MENU = 0x4B18180        # ChatItemView: the bubble's context menu at a point (what a right-click calls)
+
+
+def _qt(config):
+    inferior = gdb.selected_inferior()
+    base = config['base']
+
+    def read(address, size):
+        return inferior.read_memory(address, size).tobytes()
+
+    def pointer(address):
+        return struct.unpack('<Q', read(address, 8))[0]
+
+    def word(address):
+        return struct.unpack('<I', read(address, 4))[0]
+
+    def call(offset, result, types, args):
+        params = ', '.join(f'({kind}){value:#x}' for kind, value in zip(types, args))
+        return gdb.parse_and_eval(f'(({result} (*)({", ".join(types)})){base + offset:#x})({params})')
+
+    def children(widget):
+        data = pointer(pointer(widget + 8) + 24)
+        _, capacity, start, end = struct.unpack('<4i', read(data, 16))
+        if not 0 <= start <= end <= capacity < 4096:
+            raise RuntimeError('Unexpected Qt child list')
+        if start == end:
+            return []
+        return [x for (x,) in struct.iter_unpack('<Q', read(data + 16 + start * 8, (end - start) * 8)) if x]
+
+    def visible(widget):
+        return bool(word(pointer(widget + 0x28) + 8) >> 15 & 1)
+
+    def qstring(data):
+        _, size, _, _, offset = struct.unpack('<iIIIq', read(data, 24))
+        if not 0 <= size < 256 or not 16 <= offset < 64:
+            raise RuntimeError('Unexpected Qt string layout')
+        return read(data + offset, size * 2).decode('utf-16-le')
+
+    def metacall(obj, index):
+        """Invoke meta method ``index`` (absolute) with no arguments, e.g. a parameterless signal."""
+        argv = int(call(0xA66E210, 'void *', ('long',), (16,)))
+        if not argv:
+            raise RuntimeError('Failed to allocate debugger argument storage')
+        try:
+            inferior.write_memory(argv, b'\0' * 16)
+            gdb.parse_and_eval(f'((int (*)(void *, int, int, void **)){pointer(pointer(obj) + 16):#x})'
+                               f'((void *){obj:#x}, 0, {index}, (void **){argv:#x})')
+        finally:
+            call(0xA66E220, 'void', ('void *',), (argv,))
+
+    return inferior, base, read, pointer, word, call, children, visible, qstring, metacall
+
+
+def message_menu(config):
+    """Open one message's bubble menu (as a right-click does) and click the item labelled one of
+    ``labels``. The cell is checked against the message's local id first."""
+    inferior, base, read, pointer, word, call, children, visible, qstring, metacall = _qt(config)
+    cell, local_id = config['cell'], config['local_id']
+    row = pointer(cell + 0x230)
+    if not row or word(row + 0x194) != local_id:
+        raise RuntimeError('The message cell no longer shows that message')
+    bubble = pointer(cell + 0x358)
+    if not bubble:
+        raise RuntimeError('The message has no bubble to open a menu on')
+    x1, y1, x2, y2 = struct.unpack('<4i', read(pointer(bubble + 0x28) + 0x14, 16))
+    created = []
+
+    class MenuCreated(gdb.Breakpoint):           # the menu becomes its own window: catch it being made
+        def stop(self):
+            created.append(int(gdb.parse_and_eval('$rdi')))
+            return False
+
+    hook = MenuCreated(f'*{base + XMENU_CTOR:#x}', internal=True)
+    point = int(call(0xA66E210, 'void *', ('long',), (16,)))
+    try:
+        inferior.write_memory(point, struct.pack('<ii', max(1, (x2 - x1) // 2), max(1, (y2 - y1) // 2)))
+        call(SHOW_BUBBLE_MENU, 'void', ('void *', 'void *'), (cell, point))
+    finally:
+        hook.delete()
+        call(0xA66E220, 'void', ('void *',), (point,))
+    menus = [m for m in created if pointer(m) - base == XMENU]
+    if len(menus) != 1:
+        raise RuntimeError(f'Expected one new menu on the message, found {len(menus)}')
+    menu = menus[0]
+    items = {}
+    for view in children(menu):
+        if pointer(view) - base == XMENU_VIEW:
+            items.setdefault(qstring(pointer(pointer(view + 0x1D8) + 0x110)), view)
+    print('NATIVE_MENU_ITEMS ' + json.dumps(list(items)), flush=True)
+    try:
+        label = next((l for l in config['labels'] if l in items), None)
+        if label is None:
+            raise RuntimeError('The menu has no item ' + '/'.join(config['labels']))
+        metacall(items[label], 32)                   # XView::clicked(): what releasing the mouse on it emits
+        print('NATIVE_MENU_CLICKED ' + label, flush=True)
+    finally:
+        if visible(menu):
+            metacall(menu, 25)                       # QWidget::close()
+
+
+def clear_refer(config):
+    """Cancel a pending quote: the ✕ on the bar above the input field (ComposeReferView)."""
+    inferior, base, read, pointer, word, call, children, visible, qstring, metacall = _qt(config)
+    view = config['view']
+
+    def find(widget, depth=0):
+        for child in children(widget):
+            if pointer(child) - base == COMPOSE_REFER:
+                return child
+            if depth < 3:
+                try:
+                    found = find(child, depth + 1)
+                except RuntimeError:
+                    continue
+                if found:
+                    return found
+        return 0
+
+    bar = find(view)
+    if not bar or not visible(bar):
+        print('NATIVE_REFER_NONE', flush=True)
+        return
+    button = next((c for c in children(bar) if pointer(c) - base == 0xA8746B0), 0)    # mmui::XButton
+    if not button:
+        raise RuntimeError('The quote bar has no close button')
+    click_button({**config, 'button': button, 'labels': [_button_label(read, pointer, button)]})
+    print('NATIVE_REFER_CLEARED', flush=True)
+
+
+def _button_label(read, pointer, button):
+    data = pointer(button + 0x120)
+    _, size, _, _, offset = struct.unpack('<iIIIq', read(data, 24))
+    return read(data + offset, size * 2).decode('utf-16-le') if 0 < size < 64 and 0 < offset < 2**31 else ''

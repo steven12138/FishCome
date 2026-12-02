@@ -43,6 +43,9 @@ from .parse import (  # noqa: F401  (re-exported for callers)
     _MD5, _tag, parse_content, parse_record,
 )
 
+import logging
+log = logging.getLogger(__name__)
+
 BUILD_ID = "893653acb7746a5fc008abacf6aa380b7c26398d"
 CHUNK = 8 * 1024 * 1024
 MAX_SCAN = 2 * 1024 * 1024 * 1024
@@ -63,6 +66,8 @@ XBUTTON = 0xA8746B0                 # mmui::XButton: text links (Switch Account 
 LOGIN_LABELS = ("Log In", "登录", "Enter Weixin", "进入微信")   # the remembered-account login window
 SWITCH_LABELS = ("Switch Account", "切换账号")
 TRANSCRIBE_LABELS = ("Convert to text", "转文字", "转为文字")
+QUOTE_LABELS = ("Quote", "引用")
+RECYCLER_LIST = 0xA879980          # mmui::RecyclerListView: the message list inside MessageView
 MESSAGE_ITEM = 0xA699CC0            # a message row's widget in the chat view; +0x230 -> its native row
 FILEHELPER_ALIASES = {"filehelper", "文件传输助手", "file transfer"}
 SESSION_LINE = re.compile(r"([0-9A-Fa-f]+)\|(\d+)\|(-?\d+)\|(-?\d+)")
@@ -1029,7 +1034,8 @@ class WeChatNative:
         if tracer:
             raise NativeError("微信正被另一个调试器占用（多半是登录时的密钥断点，登录完成后会自动脱开）")
         support = Path(__file__).with_name("_gdb_ops.py").resolve()
-        entry = {"select": "select_session", "button": "click_button"}.get(config["mode"], "run_test")
+        entry = {"select": "select_session", "button": "click_button", "menu": "message_menu",
+                 "refer": "clear_refer"}.get(config["mode"], "run_test")
         commands = [
             "set pagination off", "set confirm off", "set debuginfod enabled off",
             "set auto-solib-add off", "set print thread-events off", "set sysroot /",
@@ -1082,6 +1088,8 @@ class WeChatNative:
         if seen_id is not None:
             self._assert_reply_fresh(config["recipient"], seen_id)
         reports = self._run_gdb(pid, {**config, "mode": "stage"})
+        if DRAFT_BLOCKED in reports and self._clear_own_draft(pid, config):
+            reports = self._run_gdb(pid, {**config, "mode": "stage"})
         for delay in DRAFT_SETTLE_DELAYS:
             if DRAFT_BLOCKED not in reports or "NATIVE_PREFLIGHT_OK" in reports:
                 break
@@ -1098,6 +1106,7 @@ class WeChatNative:
         staged = next((r.split(" ", 1)[1] for r in reports if r.startswith("NATIVE_DRAFT_TEXT ")), None)
         if staged is not None:
             config = {**config, "message": json.loads(staged)}
+        self._remember_draft(config["recipient"], config["message"])
         click_attempted = False
         try:
             for _ in range(5):
@@ -1124,9 +1133,107 @@ class WeChatNative:
                 reports.extend(self._run_gdb(pid, {**config, "mode": "clear"}))
         return reports
 
+    # -- drafts this client wrote ------------------------------------------------------------
+    # Every send stages its text in the input field first. If something goes wrong after that (a
+    # click whose outcome was unclear, a killed process), the draft stays and each later send refuses
+    # to start ("A draft or other sendable content is already present"). WeChat empties the field on
+    # a successful send, so a leftover that is exactly what wxkit staged was never sent and is safe to
+    # remove; anything else may be the owner typing and is left alone.
+    def _drafts_path(self) -> Path:
+        return wxkit_home() / "staged-drafts.json"
+
+    def _remember_draft(self, chat: str, text: str):
+        try:
+            path = self._drafts_path()
+            drafts = json.loads(path.read_text()) if path.exists() else {}
+            drafts[f"{self.instance.label}|{chat}"] = text
+            path.write_text(json.dumps(drafts, ensure_ascii=False))
+        except (OSError, ValueError):
+            pass
+
+    def _clear_own_draft(self, pid: int, config: dict) -> bool:
+        try:
+            drafts = json.loads(self._drafts_path().read_text())
+        except (OSError, ValueError):
+            return False
+        mine = drafts.get(f"{self.instance.label}|{config['recipient']}")
+        if not mine:
+            return False
+        current = next((json.loads(r.split(" ", 1)[1]) for r in self._run_gdb(pid, {**config, "mode": "read"})
+                        if r.startswith("NATIVE_EDITOR_TEXT ")), None)
+        if current != mine:
+            return False
+        cleared = "NATIVE_DRAFT_CLEARED" in self._run_gdb(pid, {**config, "mode": "clear", "message": mine})
+        if cleared:
+            log.info("wxkit: removed a leftover draft it had staged in %s", config["recipient"])
+        return cleared
+
+    # -- quote -----------------------------------------------------------------------------
+    def _message_cell(self, local_id: int) -> int | None:
+        """The on-screen cell (widget) showing message ``local_id`` in the open chat, if visible."""
+        pid, base = self.ensure_process()
+        heap, anonymous = _ranges(pid)
+        views = self._scan_ranges(([heap] if heap else []) + anonymous,
+                                  {"view": struct.pack("<Q", base + MESSAGE_VIEW)})["view"]
+        with _open_mem(pid) as mem:
+            for view in views:
+                try:
+                    lists = [c for c in mem.children(view) if mem.pointer(c) == base + RECYCLER_LIST]
+                    for recycler in lists:
+                        for viewport in mem.children(recycler):
+                            for cell in mem.children(viewport):
+                                row = mem.pointer(cell + 0x230)
+                                if 0x10000 < row < 0x7FFFFFFFFFFF and mem.u32(row + 0x194) == local_id \
+                                        and mem.pointer(cell + 0x358):
+                                    return cell
+                except (SnapshotChanged, OSError, struct.error):
+                    continue
+        return None
+
+    @queued
+    def quote(self, chat: str, local_id: int):
+        """Put message ``local_id`` in the quote bar above the input field (its menu's "Quote"), the
+        way a right-click → Quote does. The next send in this chat goes out as a reply to it."""
+        pid, base = self.ensure_process()
+        widgets = self.ensure_open(chat)
+        cell = self._message_cell(local_id)
+        if cell is None:
+            raise NativeError(f"消息 {local_id} 不在聊天窗口的可见范围内（只能引用最近显示出来的消息）")
+        before = self._focus()
+        reports = self._run_gdb(pid, {"base": base, "mode": "menu", "cell": cell, "local_id": local_id,
+                                      "labels": list(QUOTE_LABELS), "view": widgets.view})
+        self.instance.restore_focus(before)
+        if not any(r.startswith("NATIVE_MENU_CLICKED") for r in reports):
+            raise NativeError(next((r for r in reports if r.startswith("NATIVE_ABORT")), "引用失败"))
+
+    @queued
+    def clear_quote(self, chat: str) -> bool:
+        """Cancel a pending quote in this chat (the ✕ on the quote bar). True if there was one."""
+        pid, base = self.ensure_process()
+        widgets = self.ensure_open(chat)
+        reports = self._run_gdb(pid, {"base": base, "mode": "refer", "view": widgets.view})
+        if any(r.startswith("NATIVE_ABORT") for r in reports):
+            raise NativeError(next(r for r in reports if r.startswith("NATIVE_ABORT")))
+        return "NATIVE_REFER_CLEARED" in reports
+
     @queued
     def send(self, chat: str, text: str, *, seen_id: int | None = None,
-             mentions: list[str] | tuple[str, ...] = ()) -> Receipt:
+             mentions: list[str] | tuple[str, ...] = (), quote: int | None = None) -> Receipt:
+        """``quote``: the local id of a message in this chat to reply to (shown above the text)."""
+        if quote is None:
+            return self._send_text(chat, text, seen_id=seen_id, mentions=mentions)
+        self.quote(chat, quote)
+        try:
+            return self._send_text(chat, text, seen_id=seen_id, mentions=mentions)
+        except BaseException:
+            try:
+                self.clear_quote(chat)        # never leave a quote that the next message would carry
+            except NativeError:
+                log.warning("wxkit: could not cancel the pending quote in %s", chat)
+            raise
+
+    def _send_text(self, chat: str, text: str, *, seen_id: int | None = None,
+                   mentions: list[str] | tuple[str, ...] = ()) -> Receipt:
         """Send ``text``; in a group, ``mentions`` (wxids) are @-ed first, the way WeChat's own
         @ picker inserts them (a real mention: the member is notified, not just "@name" text)."""
         text = text.strip()
