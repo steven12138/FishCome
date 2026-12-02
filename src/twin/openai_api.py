@@ -268,6 +268,12 @@ class Bridge:
         mount_brain(self.app, hub.brain)
         self.app.post("/api/settings")(self.api_save_settings)
         self.app.middleware("http")(self._guard)
+        # The console (console/web, React): static files at /, after every API route so those win.
+        console = Path(os.environ.get("TWIN_CONSOLE_DIR") or Path(__file__).resolve().parents[2] / "console" / "dist")
+        if (console / "index.html").exists():
+            from fastapi.staticfiles import StaticFiles
+            self.app.get("/twin")(lambda: RedirectResponse("/#chats", status_code=303))   # old bookmark
+            self.app.mount("/", StaticFiles(directory=console, html=True), name="console")
 
     async def _guard(self, request: Request, call_next):
         """Only serve loopback clients and refuse cross-site writes.
@@ -1034,41 +1040,8 @@ class Bridge:
         }]}
 
     async def open_webui(self, request: Request):
-        """Local password-less entry: sign in as Open WebUI's default local user.
-
-        Open WebUI is started with ``WEBUI_AUTH=false`` and a fresh data dir;
-        its signin endpoint then creates/authenticates ``admin@localhost``.
-        The sandbox uses localhost so its cookie is separate from the host
-        console on 127.0.0.1.
-        """
-        sandbox = self.cfg.wechat.instance == "sandbox:agent" and request.url.port == 8768
-        port = 3001 if sandbox else 3000
-        host = request.url.hostname or "127.0.0.1"
-        if sandbox and host != "localhost":
-            return RedirectResponse("http://localhost:8768/open", status_code=303)
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.post(
-                    f"http://127.0.0.1:{port}/api/v1/auths/signin",
-                    json={"email": "", "password": ""})
-        except httpx.HTTPError as error:
-            return HTMLResponse(
-                f"<h3>无法连接 Open WebUI</h3><p>{html.escape(str(error))}</p>"
-                "<p>先运行 <code>./scripts/start-webui.sh</code>。</p>",
-                status_code=502)
-        if response.status_code != 200:
-            return HTMLResponse(
-                f"<h3>Open WebUI 自动登录失败</h3><p>{html.escape(response.text[:300])}</p>"
-                "<p>确认 Open WebUI 以 <code>WEBUI_AUTH=False</code> 启动，且数据目录没有其他用户。</p>",
-                status_code=502)
-        token = response.json().get("token")
-        if not token:
-            return HTMLResponse("<h3>Open WebUI 没有返回 token</h3>", status_code=502)
-        path = "/twin" if sandbox else "/"
-        redirect = RedirectResponse(f"http://{host}:{port}{path}", status_code=303)
-        redirect.set_cookie("token", token, max_age=2419200, path="/",
-                            httponly=True, samesite="lax")
-        return redirect
+        """Old entry point (it used to sign in to Open WebUI): the console is served right here now."""
+        return RedirectResponse("/#chats", status_code=303)
 
     # -- Twin config console ----------------------------------------------
     def _config_html(self, saved: bool = False, error: str = "", changed: str = "") -> str:

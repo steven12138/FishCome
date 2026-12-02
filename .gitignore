@@ -21,3 +21,6 @@ profiles/sandbox-agent/*
 !profiles/sandbox-agent/seed.json
 !profiles/sandbox-agent/references/
 dist/
+console/dist/
+console/web/node_modules/
+console/web/*.tsbuildinfo

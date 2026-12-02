@@ -1,6 +1,6 @@
 # Twin
 
-Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节奏：聊天由消息触发，兴趣探索由本机命令或空闲心跳触发。微信默认只在本地预览回复，是否真正发送由 `dry_run` 控制；Open WebUI 的聊天桥只写本地的 `api` 会话。
+Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节奏：聊天由消息触发，兴趣探索由本机命令或空闲心跳触发。微信默认只在本地预览回复，是否真正发送由 `dry_run` 控制；OpenAI 兼容入口（`/v1/chat/completions`）只写本地的 `api` 会话。
 
 ## 开箱即用：大肥鱼（sandbox 小号 profile）
 
@@ -14,12 +14,14 @@ Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节
 
 需要的东西（Arch Linux + Wayland 上验证）：
 
-1. **代码与依赖**：`uv sync --locked`；`uv tool install --python 3.12 open-webui`；`podman`；`gdb`；`bubblewrap`；`sqlcipher`。
+1. **代码与依赖**：`uv sync --locked`；Node.js（构建控制台）；`podman`；`gdb`；`bubblewrap`；`sqlcipher`。
 2. **密钥**：`cp .env.example .env`，至少填 `DEEPSEEK_API_KEY`。画图和主 LLM 用 ChatGPT 订阅：`codex login`。
 3. **沙盒微信**：装 `wechat-universal`（4.1.13）。第 6 步会按 `[wechat] instance` 自动启动沙盒；第一次要用 `python -m wxkit login --instance sandbox:agent` 扫码登录**你自己的小号**，之后记住的账号会自动点登录。
 4. **填主人身份**：`profiles/sandbox-agent/config.toml`（第一次启动后生成，也可以先手动从 `config.default.toml` 复制）里 `[agent] owner_ids / owner_names` 填你自己的 wxid 和群昵称；不填也能跑，只是没有"主人"。
-5. **控制台**：构建 Open WebUI 分叉（`~/Documents/ddd/open-webui` 的 `twin` 分支，`scripts/build-webui.sh`），或设 `TWIN_WEBUI_BUILD` 指向构建产物。
-6. **启动**：`scripts/agent.sh start`（沙盒微信 + 桥 8768、控制台 3001、浏览器容器 8771、SearXNG 8772，已在运行的部分跳过），打开 http://127.0.0.1:3001 。
+5. **控制台**：`cd console/web && npm install && npm run build`（React，产物在 `console/dist`，由桥直接提供）。
+6. **启动**：`scripts/agent.sh start`（沙盒微信 + 桥和控制台 8768、浏览器容器 8771、SearXNG 8772，已在运行的部分跳过），打开 http://127.0.0.1:8768/ 。
+
+服务器或要容器化部署见 [deploy/README.md](deploy/README.md)；Debian 主机安装用 `scripts/install-debian.sh`。
 
 `firefox_cookies = true` 会读**本机**当前 Firefox 的登录态，不想要就关掉。
 
@@ -31,11 +33,11 @@ Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节
 
 ```sh
 uv sync --locked
-uv tool install --python 3.12 open-webui   # 第一次
-./scripts/start-webui.sh
+(cd console/web && npm install && npm run build)   # 控制台，第一次和改完前端时
+./scripts/twin.sh start
 ```
 
-在 Linux 上也可以用 `./scripts/install-user-services.sh` 安装 Twin 和 Open WebUI 的 systemd 用户服务。它们会随用户服务启动，进程退出后自动重启。守护定时器每 20 秒检查本机两个 HTTP 入口，连续 3 次失败会重启仍处于运行状态的对应服务。已有手动启动的实例时，先结束旧实例以释放 8766 和 3000。运行日志可用 `journalctl --user -u twin-bridge -u twin-webui -u twin-health` 查看。
+不用 systemd 服务：启动、停止、查看状态都用 `scripts/twin.sh`（小号用 `scripts/agent.sh`）。
 
 微信连接中断后，桥接仍可打开，状态页显示等待重连，通道每 8 秒重试。微信需要重新登录时，在微信客户端完成登录，桥接随后继续轮询。微信输入框已有草稿时会保留草稿，决策链显示本轮被拦并保存尝试发送的内容。输入框暂时定位不到会重试一次；回执不明确时，先检查微信里是否已经发出。
 
@@ -43,7 +45,7 @@ uv tool install --python 3.12 open-webui   # 第一次
 
 微信私聊对方可以说「开启猫娘模式」或「能陪我扮演小猫娘吗」来开启临时语气，说「退出猫娘模式」或「恢复正常说话」即可结束。默认 10 分钟后结束。接管台「设置 → 微信」可关闭入口或修改时长。这个模式只影响该私聊的自动文字回复，本人消息和其他会话继续照常处理。
 
-打开 http://127.0.0.1:8766/open ，会自动签入本地的 `admin@localhost`，没有密码；模型选择 **Twin**。聊天记录里的 **Thought** 可以展开看完整决策链。Twin 自己的配置在 http://127.0.0.1:8766/config。直接打开 3000 仍会看到 Open WebUI 的登录页，请用 `/open` 入口。
+打开 http://127.0.0.1:8766/ 就是控制台，不需要登录（桥只接受本机访问）。旧版设置页在 http://127.0.0.1:8766/config。
 
 ### 从微信桌面通知收件
 
@@ -215,9 +217,9 @@ max_chars = 140                 # 超过这个长度自动分条
 - 发图片：和粘贴文件一样交给输入框，再点微信自己的发送按钮，回读到图片消息才算成功。图片先复制到 `xwechat_files/twin-outbox/`（微信沙箱能读到）。主人可以用 `POST /api/send_image {"channel":"wechat","chat":"<wxid>","path":"/本地/图片.jpg"}`；agent 发的图片在预览模式下只生成预览。
 - 完整历史：需要 `message_N.db` 的密钥，要在登录时用 `wxkit keys --trap` 抓（见上面 wxkit 一节）。主号目前只有 session/contact 两把（11-26 用旧办法抓到的），所以只能读会话库摘要和客户端已加载的原生消息。
 
-### Twin 接管台（Open WebUI fork）
+### Twin 接管台（console/）
 
-界面是开源项目 [Open WebUI](https://github.com/open-webui/open-webui) 0.13.5 的 fork，加了一个 **Twin 接管台**，在侧栏第一个入口，带待处理角标：
+控制台在 `console/web`（React + Vite + Tailwind，外观沿用之前基于 Open WebUI 的版本），桥直接提供，顶部标签页：
 
 - **会话**：每个可回复的会话，显示最后一条、等你决定、待审批、我接管中、agent 思考中。点开能看到：
   - 消息时间线，区分对方、我、agent；
@@ -228,19 +230,22 @@ max_chars = 140                 # 超过这个长度自动分条
   - 按钮：我来接管（15 分钟到 1 天）、交还 agent、叫醒 agent（群里没 @ 也让它看一眼）、关系记忆（可重新整理）。
 - **全局新消息提示**：开启控制台时，处于预览模式的私聊会弹出「我来接管 / 让 agent 回 / 忽略」。设为自动的会话直接交给 agent。可以开桌面通知，页面在后台时标题会闪。
 - **状态**：发送模式、模型、群聊模式、通道（微信是否在前台、上次轮询、错误）、最近的接管决定、agent 最近的报错（比如模型余额不足）。
-- **设置**：所有可调参数都在这里，包括新消息等待秒数、群聊模式和阈值、节奏、模型。保存会写进 `config.toml`（先备份）并立即生效；标 ↻ 的需要重启 `twin api`。关闭预览模式前会二次确认。
+- **主动**：哪些聊天允许它主动开话题，每个聊天爱聊什么（可改、可自动总结）。
+- **微信**：沙盒微信的状态、登录二维码、启动/停止/重启、虚拟屏幕（noVNC）、启动方式。
+- **设置**：按页分组（基本、模型与 API、说话与节奏、微信、能力与工具、主动与兴趣、旧引擎与高级）；「模型与 API」里可以添加 OpenAI 兼容服务。保存会写进 `config.toml`（先备份）并立即生效；标 ↻ 的需要重启桥。关闭预览模式前会二次确认。
 - 顶栏的「预览模式 / 自动发送中」可以一键切换。
-- 不需要密码：Open WebUI 以 `WEBUI_AUTH=False` 运行，打开就自动登录本地用户。
+- 不需要密码：桥只接受本机访问。
 
 构建和启动：
 
 ```sh
-uv tool install --python 3.12 open-webui     # 后端（只装一次）
-./scripts/build-webui.sh                     # 构建 ~/Documents/ddd/open-webui 里的 Twin 前端源码
-./scripts/start-webui.sh                     # 启动 twin api（8766）和 Open WebUI（3000，用 fork 的前端）
+(cd console/web && npm install && npm run build)   # 控制台：React + Vite + Tailwind，产物 console/dist
+./scripts/twin.sh start                            # 桥（8766）同时提供控制台
 ```
 
-然后打开 **http://127.0.0.1:3000/twin**。控制台维护在 Open WebUI 源码的 `src/lib/components/twin/`、`src/lib/twin/` 和 `src/routes/(app)/twin/`。改动后直接重新构建。主控制台默认访问 8766，3001 的小号控制台固定访问 8768。对主控制台做本地测试时，可用浏览器控制台设置 `localStorage.twinApi = 'http://127.0.0.1:端口'`。
+开发控制台时 `cd console/web && npm run dev`（5173 端口，`/api` 代理到 `TWIN_BRIDGE`，默认 8768）。
+
+然后打开 **http://127.0.0.1:8766/**（小号是 8768）。控制台源码在 `console/web/src`：`App.tsx` 是外壳和标签页，`components/` 是各页，`lib/twin.ts` 是接口和共享状态。改完 `npm run build`，刷新页面就生效，不用重启桥。
 
 聊天窗口里仍然可以选 **Twin** 模型直接对话，**Thought** 折叠块显示这一轮的决策链。
 
@@ -314,7 +319,7 @@ gate 的行为：
 - 每个会话单独等待，不会卡住微信轮询或其他会话。
 - 微信在前台时只暂停 `focus_hold_minutes`（默认 2 分钟）；你真的在微信里打字回复了，才进入完整接管（`takeover_minutes`）。
 
-**本地安全**：桥接和旧观察台只接受回环地址的 Host（防 DNS rebinding），写操作的 Origin/Referer 来自其他站点时一律 403（防 CSRF）。所以浏览器里打开的任意网页都改不了 `dry_run`，也没法让 agent 发消息。CORS 头只发给回环地址的来源（接管台在 :3000）。Open WebUI 的服务端调用不带 Origin，不受影响。
+**本地安全**：桥接和旧观察台只接受回环地址的 Host（防 DNS rebinding），写操作的 Origin/Referer 来自其他站点时一律 403（防 CSRF）。所以浏览器里打开的任意网页都改不了 `dry_run`，也没法让 agent 发消息。控制台和接口同源，不需要 CORS；CORS 头只发给回环地址的来源（`npm run dev` 的开发服务器）。
 
 ### 模型备用链
 
@@ -420,7 +425,7 @@ uv run twin import-wechat --file /path/to/messages.jsonl
 | 决策和表达 | `agent.py` | `observe → decide → express`；意愿、收件焦点和实际出站结果可分别检查 |
 | 模型 | `llm/base.py`、`llm/__init__.py` | 后端提供 `complete(system, prompt)`，文本接口也可通过结构化 JSON 驱动工具 |
 | 工具与兴趣 | `tools/runner.py`、`tools/browser.py`、`tools/python.py`、`interests.py` | 宿主校验并执行有界工具调用，结果返回下一步。本机控制台和自己的探索可使用工具；Telegram 和微信聊天只能使用聊天动作 |
-| 聊天前端 | `openai_api.py`、`scripts/start-webui.sh` | OpenAI 兼容 `/v1/chat/completions`；`reasoning_content` 输出决策链，`/config` 是 Twin 控制台 |
+| 控制台 | `console/web`（React）、`openai_api.py` | 桥在 `/` 提供控制台、`/api/*` 是它用的接口；`/v1/chat/completions` 仍是 OpenAI 兼容入口，`/config` 是旧版设置页 |
 | 风格画像 | `style_report.py`、`memory/style.py` | 采样本人消息、统计表达习惯、写 persona；新会话回退到全局样本 |
 | 旧观察台 | `web.py`、`channels/web.py` | 轻量 HTTP + SQLite 只读视图；保留作调试和沙盒 |
 | 持久化 | `memory/store.py`、`memory/style.py` | SQLite 原文、预览、接管期限、动作与意愿、决策链 traces、风格样本、微信游标、兴趣访问和发现 |

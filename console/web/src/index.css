@@ -1,0 +1,116 @@
+/* Look and feel carried over from the Open WebUI-based console (theme tokens adapted from
+   Open WebUI's src/tailwind.css and src/app.css, BSD-3-Clause, https://github.com/open-webui/open-webui). */
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+	font-family: 'Inter';
+	src: url('/fonts/Inter-Variable.ttf');
+	font-display: swap;
+}
+
+@theme {
+	--font-sans:
+		-apple-system, BlinkMacSystemFont, 'Inter', ui-sans-serif, system-ui, 'Segoe UI', Roboto, Ubuntu,
+		Cantarell, 'Noto Sans', sans-serif, 'Helvetica Neue', Arial, 'Apple Color Emoji', 'Segoe UI Emoji',
+		'Segoe UI Symbol', 'Noto Color Emoji';
+
+	--color-gray-50: oklch(0.98 0 0);
+	--color-gray-100: oklch(0.94 0 0);
+	--color-gray-200: oklch(0.92 0 0);
+	--color-gray-300: oklch(0.85 0 0);
+	--color-gray-400: oklch(0.77 0 0);
+	--color-gray-500: oklch(0.69 0 0);
+	--color-gray-600: oklch(0.51 0 0);
+	--color-gray-700: oklch(0.42 0 0);
+	--color-gray-800: oklch(0.32 0 0);
+	--color-gray-850: oklch(0.27 0 0);
+	--color-gray-900: oklch(0.2 0 0);
+	--color-gray-950: oklch(0.16 0 0);
+}
+
+/* `base-*` is the UI colour scale (grey by default). */
+@theme inline static {
+	--color-base-0: #fff;
+	--color-base-50: var(--color-gray-50);
+	--color-base-100: var(--color-gray-100);
+	--color-base-200: var(--color-gray-200);
+	--color-base-300: var(--color-gray-300);
+	--color-base-400: var(--color-gray-400);
+	--color-base-500: var(--color-gray-500);
+	--color-base-600: var(--color-gray-600);
+	--color-base-700: var(--color-gray-700);
+	--color-base-800: var(--color-gray-800);
+	--color-base-850: var(--color-gray-850);
+	--color-base-900: var(--color-gray-900);
+	--color-base-950: var(--color-gray-950);
+	--color-base-1000: #000;
+}
+
+html {
+	word-break: break-word;
+	font-variant-ligatures: no-contextual;
+}
+
+body {
+	@apply bg-white font-sans text-base-700 antialiased dark:bg-base-900 dark:text-base-100;
+}
+
+::-webkit-scrollbar-thumb {
+	background-color: color-mix(in oklab, var(--color-base-300) 60%, transparent);
+	border-color: var(--color-base-0);
+	border-radius: 9999px;
+	border-width: 1px;
+}
+.dark ::-webkit-scrollbar-thumb {
+	background-color: color-mix(in oklab, var(--color-base-700) 60%, transparent);
+	border-color: var(--color-base-1000);
+}
+::-webkit-scrollbar {
+	height: 0.45rem;
+	width: 0.45rem;
+}
+::-webkit-scrollbar-track {
+	background-color: transparent;
+	border-radius: 9999px;
+}
+
+select {
+	color-scheme: light;
+}
+.dark select {
+	color-scheme: dark;
+}
+.dark select option {
+	background-color: var(--color-base-850);
+}
+
+button {
+	cursor: pointer;
+}
+button:disabled {
+	cursor: default;
+}
+
+/* Decision-chain Markdown */
+.twin-md pre {
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 24rem;
+	overflow: auto;
+	border-radius: 0.5rem;
+	padding: 0.5rem;
+	background: rgba(127, 127, 127, 0.08);
+	margin: 0.25rem 0;
+}
+.twin-md ul {
+	list-style: disc;
+	padding-left: 1.25rem;
+}
+.twin-md p {
+	margin: 0.25rem 0;
+}
+.twin-md code {
+	font-size: 0.7rem;
+}

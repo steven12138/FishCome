@@ -15,5 +15,4 @@ scripts/re
 **/node_modules
 dist/*
 !dist/wechat-universal-*.tar.zst
-!dist/webui-build
-!dist/webui-build/**
+console/dist

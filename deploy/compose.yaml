@@ -1,11 +1,11 @@
-# Twin, all in one container (WeChat on a virtual screen, bridge, console, browser, search).
+# Twin, all in one container (WeChat on a virtual screen, bridge + console, browser, search).
 #
 #   deploy/build.sh                  # packs the image's inputs into dist/ and builds localhost/twin:latest
 #   cd deploy && podman compose up -d        (or: docker compose up -d)
 #
 # Everything is published on the host's loopback only. On a server, tunnel it:
-#   ssh -L 3001:127.0.0.1:3001 -L 8768:127.0.0.1:8768 -L 6080:127.0.0.1:6080 server
-# then open http://localhost:3001/twin — 「微信」 tab: login QR, start/stop, the screen (noVNC).
+#   ssh -L 8768:127.0.0.1:8768 -L 6080:127.0.0.1:6080 server
+# then open http://localhost:8768/ — 「微信」 tab: login QR, start/stop, the screen (noVNC).
 # Command line: podman exec -it twin twin-entrypoint wxkit login --instance sandbox:agent --watch
 name: twin
 
@@ -31,8 +31,7 @@ services:
       # Optional: ChatGPT subscription backend (codex_http) needs a Codex CLI login.
       # - ${HOME}/.codex:/root/.codex
     ports:
-      - 127.0.0.1:3001:3001     # console
-      - 127.0.0.1:8768:8768     # bridge (console API, OpenAI-compatible endpoint)
+      - 127.0.0.1:8768:8768     # bridge + console
       - 127.0.0.1:6080:6080     # noVNC: WeChat's screen in a browser
       - 127.0.0.1:5900:5900     # plain VNC
 
