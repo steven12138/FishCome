@@ -1,21 +1,21 @@
-# Twin + its own WeChat client in one Debian container: WeChat 4.1.13.29 on a virtual screen (Xvfb),
-# watched/used over noVNC, driven by wxkit, answered by the Twin bridge.
+# Everything in one container: WeChat 4.1.13.29 on a virtual screen (Xvfb, noVNC), wxkit, the Twin
+# bridge, the console (Open WebUI + the Twin fork's frontend), headless Chromium (Playwright) and
+# SearXNG. One process tree, one volume (/data), one set of ports on the host's loopback.
 #
-#   scripts/pack-wechat.sh                       # once, on a machine with the verified client → dist/
-#   podman build -f deploy/Containerfile -t twin:latest .
-#   (or: cd deploy && podman compose up -d   — see deploy/README.md)
+#   deploy/build.sh                 # packs what the image needs into dist/, then builds localhost/twin
+#   cd deploy && podman compose up -d
 #
-# The bridge reads WeChat's process (/proc, memory, open files) and drives it with gdb, so they must
-# share a PID namespace: one container. The browser and search containers join its network namespace.
+# WeChat and the bridge must share a PID namespace anyway (the bridge reads WeChat's memory and open
+# files and drives it with gdb), so one container is also the simplest correct layout.
 FROM docker.io/library/debian:bookworm-slim
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG WECHAT_ARCHIVE=dist/wechat-universal-4.1.13.29-x86_64.tar.zst
+ARG OPEN_WEBUI_VERSION=0.13.5
+ARG SEARXNG_REF=de722ab1b
 
-# Virtual screen + VNC, the debugger wxkit drives WeChat with, QR tools, CJK fonts, and the
-# libraries the client links against (what it doesn't bundle itself).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl zstd xz-utils tini procps psmisc \
+        ca-certificates curl git zstd xz-utils tini procps psmisc \
         dbus dbus-x11 xvfb x11vnc novnc websockify openbox x11-utils imagemagick \
         gdb binutils qrencode zbar-tools \
         fonts-noto-cjk fonts-noto-color-emoji fontconfig \
@@ -27,10 +27,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libasound2 libpulse0 libpango-1.0-0 libpangocairo-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
         libgtk-3-0 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcups2 libdbus-1-3 libglib2.0-0 \
         libfontconfig1 libfreetype6 libharfbuzz0b libexpat1 libuuid1 libbz2-1.0 libsqlite3-0 libatomic1 \
+        libxml2 libxslt1.1 \
     && rm -rf /var/lib/apt/lists/*
 
-# The verified client and its two fixups. No bubblewrap in here (the container is the sandbox), so
-# the fixups go where the client looks for them.
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 \
+    UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin
+
+# -- the console: Open WebUI (CPU-only torch keeps this a few GB smaller) -------------------------
+RUN UV_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu UV_INDEX_STRATEGY=unsafe-best-match \
+    uv tool install --python 3.12 "open-webui==${OPEN_WEBUI_VERSION}" && open-webui --help >/dev/null
+
+# -- search: SearXNG, pinned ---------------------------------------------------------------------
+RUN git clone --filter=blob:none https://github.com/searxng/searxng /opt/searxng \
+    && git -C /opt/searxng checkout -q "${SEARXNG_REF}" \
+    && uv venv --python 3.12 /opt/searxng/.venv \
+    && uv pip install --python /opt/searxng/.venv/bin/python -r /opt/searxng/requirements.txt \
+    && uv pip install --python /opt/searxng/.venv/bin/python --no-build-isolation -e /opt/searxng \
+    && rm -rf /opt/searxng/.git
+
+# -- the verified WeChat client and its fixups (no bubblewrap in here: put them where it looks) ----
 COPY ${WECHAT_ARCHIVE} /tmp/wechat.tar.zst
 RUN tar --zstd -C / -xf /tmp/wechat.tar.zst && rm /tmp/wechat.tar.zst \
     && mkdir -p /usr/lib/license \
@@ -38,22 +54,26 @@ RUN tar --zstd -C / -xf /tmp/wechat.tar.zst && rm /tmp/wechat.tar.zst \
     && cp /usr/lib/wechat-universal/etc/lsb-release /etc/lsb-release \
     && test -x /opt/wechat-universal/wechat
 
-# Python app (uv-managed interpreter: the project needs ≥3.12, bookworm ships 3.11).
-COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
-ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
+# -- Twin --------------------------------------------------------------------------------------------
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project --python 3.13
+# Headless Chromium for the browser tools (same Playwright as the client in the venv).
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN /app/.venv/bin/python -m playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/*
 COPY src ./src
 COPY profiles/sandbox-agent/config.default.toml profiles/sandbox-agent/seed.json ./profiles/sandbox-agent/
 COPY profiles/sandbox-agent/references ./profiles/sandbox-agent/references
 COPY browser/searxng ./browser/searxng
+COPY deploy/device ./deploy/device
+COPY dist/webui-build /opt/twin-webui
 COPY deploy/entrypoint.sh /usr/local/bin/twin-entrypoint
 RUN uv sync --frozen --no-dev --python 3.13 && chmod +x /usr/local/bin/twin-entrypoint
 
 ENV WXKIT_CONTAINER=1 WXKIT_HOME=/data/wxkit TWIN_PROFILE_DIR=/data/profile \
     PATH=/app/.venv/bin:$PATH LANG=C.UTF-8 TZ=America/Chicago
 VOLUME /data
-# 8768 bridge (OpenAI-compatible + console API), 6080 noVNC, 5900 VNC
-EXPOSE 8768 6080 5900
+# 3001 console, 8768 bridge, 6080 noVNC, 5900 VNC (browser 7777 and search 8080 stay inside)
+EXPOSE 3001 8768 6080 5900
 ENTRYPOINT ["tini", "--", "twin-entrypoint"]
