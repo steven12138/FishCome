@@ -110,6 +110,7 @@ class WeChat:
         self.verified_accounts: set[str] = set()
         self.failures: dict[str, tuple[int, float]] = {}
         self.synced: set[str] = set()
+        self.initial_chats: list[str] = []
         self.media: MediaStore | None = None
         self.vision = None
         if self.config.media:
@@ -172,6 +173,7 @@ class WeChat:
                 if not initialized:
                     async with self.ui:
                         await asyncio.to_thread(self._init_native)
+                        await self._prime_history()
                         await self._backfill()
                     initialized = True
                 await self._poll(inbox)
@@ -214,9 +216,12 @@ class WeChat:
             except (OSError, json.JSONDecodeError):
                 saved = {}
         # Baseline every chat in scope at its current last message: nothing old is replayed.
+        self.initial_chats = []
         for row in self.native.session_list(500):
             if not self.allows(row.chat):
                 continue
+            if len(self.initial_chats) < 30:
+                self.initial_chats.append(row.chat)
             cursor = saved.get(row.chat)
             if type(cursor) is not int or cursor < 0:
                 # Unread messages from the other side are still waiting for an answer.
@@ -228,6 +233,23 @@ class WeChat:
         self._save_cursors()
         log.info("wechat 已接入：%s 个会话在范围内（scope=%s），固定会话 %s",
                  len(self.cursors), self.config.scope, ", ".join(self.title(c) for c in self.allowed))
+
+    async def _prime_history(self):
+        if not self.store:
+            return
+        for chat in self.initial_chats:
+            if self.store.recent((self.name, chat), 1):
+                continue
+            cursor = self.cursors.get(chat, 0)
+            if cursor <= 0:
+                continue
+            try:
+                messages = await asyncio.to_thread(self.native.history, chat, 20)
+                await self._enrich(messages, live=False)
+                added = self._sync_history(chat, cursor, messages)
+                log.info("wechat 首次读取 %s 条历史: %s", added, self.title(chat))
+            except Exception as error:     # best effort: never keeps the channel from starting
+                log.warning("wechat 首次读取跳过 %s: %s", chat, error)
 
     async def _backfill(self):
         if not self.store or self.config.backfill <= 0:

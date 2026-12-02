@@ -49,7 +49,8 @@ class Snapshot:
 
 
 class WeChatDB:
-    def __init__(self, instance: Instance | str | None = None, scratch: Path | None = None):
+    def __init__(self, instance: Instance | str | None = None, scratch: Path | None = None,
+                 snapshot: bool = True):
         if not isinstance(instance, Instance):
             instance = Instance.parse(instance) if instance in (None, "host") or str(instance).startswith("sandbox:") \
                 else Instance.host(instance)
@@ -61,6 +62,7 @@ class WeChatDB:
         self.storage = storage
         self.self_id = Instance.owner_of(storage)
         self.scratch = scratch
+        self.snapshot = snapshot
         self.keys: dict[str, str] = {}
         for cache in reversed(instance.key_files()):
             self.keys.update(load_keys(cache))
@@ -99,18 +101,21 @@ class WeChatDB:
                     break
         if not key:
             raise RuntimeError(f"no key for {db.name}; run ensure_keys()")
-        tmp = Path(tempfile.mkdtemp(prefix="wxsnap-", dir=self.scratch))
+        tmp = Path(tempfile.mkdtemp(prefix="wxsnap-", dir=self.scratch)) if self.snapshot else None
         try:
-            os.chmod(tmp, 0o700)
-            for suffix in ("", "-wal"):
-                src = Path(str(db) + suffix)
-                if src.exists():
-                    shutil.copy2(src, tmp / (db.name + suffix))
-            script = f".bail on\nPRAGMA key = \"x'{key}'\";\n.mode json\n{sql.rstrip(';')};\n"
-            out = subprocess.run(["sqlcipher", str(tmp / db.name)], input=script,
+            if tmp:
+                os.chmod(tmp, 0o700)
+                for suffix in ("", "-wal"):
+                    src = Path(str(db) + suffix)
+                    if src.exists():
+                        shutil.copy2(src, tmp / (db.name + suffix))
+            target = str(tmp / db.name) if tmp else db.resolve().as_uri() + "?mode=ro"
+            script = f".bail on\nPRAGMA key = \"x'{key}'\";\nPRAGMA query_only=ON;\n.mode json\n{sql.rstrip(';')};\n"
+            out = subprocess.run(["sqlcipher", "-batch", "-init", "/dev/null", target], input=script,
                                  capture_output=True, text=True, timeout=120)
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
         if out.returncode != 0:
             raise RuntimeError(f"sqlcipher failed on {db.name}: {out.stderr.strip()[-300:]}")
         text = out.stdout.strip()
@@ -135,7 +140,7 @@ class WeChatDB:
     def all_salts(self) -> dict[str, Path]:
         return {db_salt(p): p for p in sorted(self.storage.rglob("*.db")) if p.stat().st_size >= 4096}
 
-    def history(self, username: str, owner: str, limit: int = 2000) -> list[dict]:
+    def history(self, username: str, owner: str, limit: int = 2000, after: int | None = None) -> list[dict]:
         """Rows of one conversation from every message_N.db (newest `limit`), oldest first.
 
         Returns plain dicts: local_id, ts, kind, raw text, sender account, outgoing.
@@ -149,11 +154,13 @@ class WeChatDB:
             content = "message_content" if "message_content" in columns else "content"
             sender_col = "real_sender_id" if "real_sender_id" in columns else "0"
             ids = self.name2id(db)
+            where = f"WHERE local_id > {int(after)} " if after is not None else ""
+            order = "ASC" if after is not None else "DESC"
             found = self.query(db, (
                 f"SELECT local_id, create_time, local_type, {sender_col} AS sender_id, "
                 f"typeof({content}) AS ctype, "
                 f"CASE WHEN typeof({content})='blob' THEN hex({content}) ELSE {content} END AS content "
-                f"FROM {table} ORDER BY create_time DESC, local_id DESC LIMIT {int(limit)}"))
+                f"FROM {table} {where}ORDER BY create_time {order}, local_id {order} LIMIT {int(limit)}"))
             for r in found:
                 kind_id = int(r["local_type"] or 0) & 0xFFFFFFFF
                 sender = ids.get(int(r["sender_id"] or 0), "")

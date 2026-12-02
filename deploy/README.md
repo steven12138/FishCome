@@ -4,7 +4,7 @@
 
 ## 构建
 
-仓库通过 Git LFS 保存微信 4.1.13.29 官方 `.deb`，普通 Git 保存 AUR 兼容库源码。克隆机需安装 `git-lfs` 并运行 `git lfs pull`；构建脚本会校验 SHA-256，不需要本机安装微信，也不会重新下载微信：
+仓库通过 Git LFS 保存微信 4.1.13.29 官方 `.deb`，普通 Git 保存 AUR 兼容库源码。克隆机需安装 `git-lfs` 并运行 `git lfs pull`；构建脚本会校验 SHA-256，不需要本机安装微信，也不会重新下载微信。镜像另从固定提交编译 SQLCipher 4.18.0（Debian Bookworm 自带的 3.x 无法读取微信数据库）：
 
 来源：[腾讯官方 Linux 安装包](https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb)、[AUR wechat-universal-bwrap](https://aur.archlinux.org/packages/wechat-universal-bwrap)（固定提交 `a3596bd`）。
 
@@ -13,7 +13,7 @@ git lfs pull                  # 确认 .deb 已从 LFS 下载
 deploy/build.sh               # 使用 dist/ 构建 localhost/twin:latest（控制台在镜像里编译）
 ```
 
-更新代码、LFS 包并重建运行中的容器：`deploy/update.sh`（或 `deploy/update.sh docker`）。只对干净的工作区执行，不会覆盖本地改动。`build.sh` 不下载微信，但首次构建镜像的 Debian/Python/Node 等依赖仍需网络或预先缓存的镜像与包。
+增量更新：`deploy/update.sh`（或 `deploy/update.sh docker`）。无新提交且镜像存在时直接退出；有更新时只调用一次构建，复用未变化的镜像层。若镜像和 Compose 配置均未变化，则不重启容器。需要手动重新检查构建缓存时用 `deploy/update.sh --rebuild`。只对干净的工作区执行，不会覆盖本地改动。`build.sh` 不下载微信，但首次构建镜像的 Debian/Python/Node 等依赖仍需网络或预先缓存的镜像与包。
 
 要搬到别的服务器：`podman save localhost/twin:latest | zstd > twin.tar.zst`，拷过去后执行 `zstd -d < twin.tar.zst | podman load`。
 
@@ -31,6 +31,7 @@ podman compose up -d          # 或 docker compose up -d
   - 「微信」页：登录二维码、启动/停止/重启、虚拟屏幕截图，以及按需开启的 noVNC 远程操作。关闭面板或页面后会停止 VNC；断线最多 30 秒自动停止。开启远程操作不必重启微信。
   - 「设置 › 模型与 API」：添加 OpenAI 兼容服务。
 - VNC 和 noVNC 默认不运行。在「微信」页点「开启远程操作」才启动；需要密码就设 `WXKIT_VNC_PASSWORD`。端口仍只映射到宿主机回环地址。
+- 微信通道首次接入时会读取最近 30 个范围内会话各最多 20 条已加载消息作历史记录；旧消息只入库，不自动回复。连接失败会在控制台弹出错误提示。
 
 ## 命令行
 

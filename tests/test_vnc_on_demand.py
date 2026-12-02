@@ -48,3 +48,19 @@ def test_sqlcipher_missing_binary_reports_cause(tmp_path, monkeypatch):
     monkeypatch.setattr(native.subprocess, "run", missing)
     with pytest.raises(NativeError, match="sqlcipher not found"):
         native.sqlcipher(tmp_path / "session.db", "SELECT 1")
+
+
+def test_sqlcipher_uses_read_only_uri(tmp_path, monkeypatch):
+    monkeypatch.setattr(native, "lookup", lambda database, caches: "00")
+    captured = {}
+
+    def run(command, **kwargs):
+        captured["command"] = command
+        captured["input"] = kwargs["input"]
+        return SimpleNamespace(returncode=0, stdout="ok\n42\n", stderr="")
+
+    monkeypatch.setattr(native.subprocess, "run", run)
+    assert native.sqlcipher(tmp_path / "session.db", "SELECT 42") == ["42"]
+    assert captured["command"][-1] == (tmp_path / "session.db").as_uri() + "?mode=ro"
+    assert "-readonly" not in captured["command"]
+    assert "PRAGMA query_only=ON" in captured["input"]

@@ -204,6 +204,22 @@ def test_startup_reads_messages_left_unread(tmp_path, monkeypatch):
     store.db.close()
 
 
+async def test_first_login_imports_recent_history_without_answering(tmp_path):
+    cfg = Config(tmp_path, {})
+    cfg.wechat.scope = "all"
+    store = Store(tmp_path / "m.sqlite3")
+    native = FakeNative([NativeMessage("peer", 5, 1_700_000_000_000, "以前的话", "peer", "owner")])
+    channel = WeChat(cfg, store, native=native)
+    channel._init_native()
+    await channel._prime_history()
+    assert [message.text for message in store.recent(("wechat", "peer"), 10)] == ["以前的话"]
+    assert channel.cursors["peer"] == 5
+    assert native.sent == []
+    await channel._prime_history()
+    assert len(store.recent(("wechat", "peer"), 10)) == 1
+    store.db.close()
+
+
 async def test_first_read_mirrors_loaded_history_without_answering(channel):
     channel, native, store = channel
     native.messages[:0] = [NativeMessage("peer", 3, 1_699_999_999_000, "以前的话", "owner", "peer")]

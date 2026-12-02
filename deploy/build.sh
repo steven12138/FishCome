@@ -11,12 +11,10 @@ usage() {
 用法：deploy/build.sh [podman|docker]
 
 从 dist/ 中已缓存并校验的微信包构建 localhost/twin:latest；只构建，不启动微信。
-默认优先使用 Podman，未安装时使用 Docker。共 5 个阶段：
+默认优先使用 Podman，未安装时使用 Docker。共 3 个阶段：
   1. 校验本地微信安装包和 AUR 源码
-  2. 打包微信运行文件
-  3. 编译网页控制台
-  4. 构建运行环境和完整镜像
-  5. 验证最终镜像
+  2. 增量构建完整镜像（复用未变化的微信、网页和运行环境层）
+  3. 验证最终镜像
 
 克隆仓库时请安装 Git LFS，确保微信 .deb 已下载（git lfs pull）。
 缺少本地文件时：deploy/fetch-wechat.sh
@@ -54,27 +52,18 @@ step() {
     number="$1" description="$2"
     shift 2
     started="$(date +%s)"
-    printf '\n%s[%s/5] %s%s\n' "$CYAN" "$number" "$description" "$RESET"
+    printf '\n%s[%s/3] %s%s\n' "$CYAN" "$number" "$description" "$RESET"
     if "$@"; then
-        printf '%s[完成 %s/5] %s（%s 秒）%s\n' "$GREEN" "$number" "$description" "$(( $(date +%s) - started ))" "$RESET"
+        printf '%s[完成 %s/3] %s（%s 秒）%s\n' "$GREEN" "$number" "$description" "$(( $(date +%s) - started ))" "$RESET"
     else
         status="$?"
-        printf '%s[失败 %s/5] %s（退出码 %s）%s\n' "$RED" "$number" "$description" "$status" "$RESET" >&2
+        printf '%s[失败 %s/3] %s（退出码 %s）%s\n' "$RED" "$number" "$description" "$status" "$RESET" >&2
         return "$status"
     fi
 }
 
-build_image() {
-    target="$1" tag="$2"
-    if [ "$ENGINE" = docker ]; then
-        "$ENGINE" build --progress=plain --target "$target" -f deploy/Containerfile -t "$tag" .
-    else
-        "$ENGINE" build --target "$target" -f deploy/Containerfile -t "$tag" .
-    fi
-}
-
 build_final() {
-    printf '本阶段依次安装系统依赖、SearXNG、Python 包和 Chromium，然后整合应用。\n'
+    printf '仅执行一次 build；未变化的阶段由 %s 缓存跳过。\n' "$ENGINE"
     if [ "$ENGINE" = docker ]; then
         "$ENGINE" build --progress=plain -f deploy/Containerfile -t localhost/twin:latest .
     else
@@ -87,10 +76,8 @@ verify_image() {
     awk -v bytes="$size" 'BEGIN {printf "镜像大小：%.2f GiB\n", bytes / 1073741824}'
 }
 
-printf '构建 Twin 镜像 · 引擎：%s · 共 5 个阶段（只构建，不启动微信）\n' "$ENGINE"
+printf '构建 Twin 镜像 · 引擎：%s · 共 3 个阶段（只构建，不启动微信）\n' "$ENGINE"
 step 1 '校验本地微信安装包和 AUR 源码' deploy/fetch-wechat.sh --check
-step 2 '打包微信运行文件' build_image wechat localhost/twin:wechat-stage
-step 3 '编译网页控制台' build_image console localhost/twin:console-stage
-step 4 '构建运行环境和完整镜像' build_final
-step 5 '验证最终镜像' verify_image
+step 2 '增量构建完整镜像' build_final
+step 3 '验证最终镜像' verify_image
 printf '\n%s构建完成。需要启动时：cd deploy && %s compose up -d%s\n' "$GREEN" "$ENGINE" "$RESET"

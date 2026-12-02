@@ -28,6 +28,20 @@ RUN printf '\n==> 微信阶段：校验安装包、提取客户端、编译兼�
     && find /opt/wechat-universal/vlc_plugins -type f -exec sh -c 'for path do patchelf --set-rpath '\''$ORIGIN:$ORIGIN/../..'\'' "$path"; done' sh {} + \
     && printf 'version=4.1.13.29\nbuild_id=893653acb7746a5fc008abacf6aa380b7c26398d\n' > /opt/wechat-universal/.wxkit-build
 
+# -- SQLCipher 4: bookworm's SQLCipher 3 cannot read WeChat 4's databases ---------------------------
+FROM docker.io/library/debian:bookworm-slim AS sqlcipher-build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git build-essential libssl-dev pkg-config tcl-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch v4.18.0 https://github.com/sqlcipher/sqlcipher.git /src/sqlcipher \
+    && test "$(git -C /src/sqlcipher rev-parse HEAD)" = 63697beb0fafcb61faa7a3e6fd267036548ab11b \
+    && cd /src/sqlcipher \
+    && ./configure --with-tempstore=yes \
+        CFLAGS='-DSQLITE_HAS_CODEC -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown' \
+        LDFLAGS='-lcrypto' \
+    && make -j1 \
+    && install -m 755 "$(test -x sqlcipher && echo sqlcipher || echo sqlite3)" /usr/local/bin/sqlcipher
+
 # -- the console (React): built here, served by the bridge ------------------------------------------
 FROM docker.io/library/node:22-bookworm-slim AS console
 WORKDIR /console/web
@@ -41,10 +55,10 @@ FROM docker.io/library/debian:bookworm-slim
 ARG DEBIAN_FRONTEND=noninteractive
 ARG SEARXNG_REF=de722ab1b
 
-RUN printf '\n==> 运行环境 1/4：安装系统依赖（包含 sqlcipher）\n' && apt-get update && apt-get install -y --no-install-recommends \
+RUN printf '\n==> 运行环境 1/4：安装系统依赖\n' && apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl git zstd xz-utils tini procps psmisc \
         dbus dbus-x11 xvfb x11vnc novnc websockify openbox x11-utils imagemagick \
-        gdb binutils sqlcipher qrencode zbar-tools \
+        gdb binutils libssl3 qrencode zbar-tools \
         fonts-noto-cjk fonts-noto-color-emoji fontconfig \
         libnss3 libnspr4 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-icccm4 libxcb-image0 \
         libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-randr0 libxcb-shape0 \
@@ -57,6 +71,7 @@ RUN printf '\n==> 运行环境 1/4：安装系统依赖（包含 sqlcipher）\n'
         libxml2 libxslt1.1 \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=sqlcipher-build /usr/local/bin/sqlcipher /usr/local/bin/sqlcipher
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 \
     UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin
@@ -81,7 +96,7 @@ RUN mkdir -p /usr/lib/license \
 
 # -- Twin --------------------------------------------------------------------------------------------
 WORKDIR /app
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock ./
 RUN printf '\n==> 运行环境 3/4：安装 Twin 的 Python 依赖\n' \
     && uv sync --frozen --no-dev --no-install-project --python 3.13
 # Headless Chromium for the browser tools (same Playwright as the client in the venv).

@@ -194,7 +194,7 @@ def sqlcipher(database: Path, query: str, timeout: float = 5.0, caches: list[Pat
     statements = f'PRAGMA key="x\'{key}\'";\nPRAGMA query_only=ON;\n{query.rstrip(";")};\n'
     try:
         run = subprocess.run(
-            ["sqlcipher", "-batch", "-bail", "-readonly", "-init", "/dev/null", str(database)],
+            ["sqlcipher", "-batch", "-bail", "-init", "/dev/null", f"{database.resolve().as_uri()}?mode=ro"],
             input=statements, text=True, capture_output=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError) as error:
@@ -699,10 +699,49 @@ class WeChatNative:
                 time.sleep(0.12)
 
     def history(self, chat: str, limit: int) -> list[NativeMessage]:
-        return self.snapshot(chat, limit=max(1, min(limit, 5000)))
+        try:
+            return self.snapshot(chat, limit=max(1, min(limit, 5000)))
+        except NativeError as error:
+            if "无法定位微信会话列表" not in str(error):
+                raise
+            return self._database_messages(chat, None, limit)
 
     def read_new(self, chat: str, after: int, limit: int = 100) -> list[NativeMessage]:
-        return self.snapshot(chat, after=after, limit=limit)
+        try:
+            return self.snapshot(chat, after=after, limit=limit)
+        except NativeError as error:
+            if "无法定位微信会话列表" not in str(error):
+                raise
+            return self._database_messages(chat, after, limit)
+
+    def _database_messages(self, chat: str, after: int | None, limit: int) -> list[NativeMessage]:
+        from .db import WeChatDB
+        database = WeChatDB(self.instance, snapshot=False)
+        rows = database.history(chat, database.self_id, max(1, min(limit, 5000)), after=after)
+        messages = []
+        for row in rows:
+            content = row["text"]
+            sender = row["sender"] or (database.self_id if row["outgoing"] else chat)
+            group = chat.endswith("@chatroom")
+            if group and not row["outgoing"] and (match := re.match(r"^([\w@.\-]+):\n", content)):
+                sender = sender if sender != chat else match[1]
+                content = content[match.end():]
+            kind = row["kind"]
+            quote = quote_sender = ""
+            if kind in ("text", "app"):
+                parsed = parse_content(content, chat)
+                content, kind = parsed["text"], parsed["kind"]
+                quote = parsed.get("quote", "")
+                quote_sender = parsed.get("quote_sender", "")
+            elif kind != "system":
+                content = ""
+            messages.append(NativeMessage(
+                chat, row["local_id"], int(row["ts"] * 1000), content, sender, database.self_id,
+                is_group=group, kind=kind, quote=quote, quote_sender=quote_sender,
+                reply_to_me=quote_sender == database.self_id,
+                mentions_me=group and "@所有人" in content, msg_type=row["type"],
+            ))
+        return messages
 
     # -- database ----------------------------------------------------------
     def _db(self, name: str) -> Path:
