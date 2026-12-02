@@ -9,7 +9,6 @@ use_default_settings:
       - 360search
       - duckduckgo
       - google
-      - wikipedia
 general:
   instance_name: twin-search
   enable_metrics: false
@@ -30,3 +29,17 @@ server:
 outgoing:
   request_timeout: 5.0
   max_request_timeout: 8.0
+
+# keep_only keeps these, but most of them are disabled in SearXNG's defaults (only DuckDuckGo was
+# on, and it answers bots with a CAPTCHA): switch them on explicitly.
+engines:
+  - name: bing
+    disabled: false
+  - name: baidu
+    disabled: false
+  - name: sogou
+    disabled: false
+  - name: 360search
+    disabled: false
+  - name: google
+    disabled: false

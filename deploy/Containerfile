@@ -42,6 +42,7 @@ RUN UV_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cpu UV_INDEX_STRATEGY=un
 RUN git clone --filter=blob:none https://github.com/searxng/searxng /opt/searxng \
     && git -C /opt/searxng checkout -q "${SEARXNG_REF}" \
     && uv venv --python 3.12 /opt/searxng/.venv \
+    && uv pip install --python /opt/searxng/.venv/bin/python setuptools wheel \
     && uv pip install --python /opt/searxng/.venv/bin/python -r /opt/searxng/requirements.txt \
     && uv pip install --python /opt/searxng/.venv/bin/python --no-build-isolation -e /opt/searxng \
     && rm -rf /opt/searxng/.git
