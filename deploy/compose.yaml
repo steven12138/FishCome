@@ -22,6 +22,7 @@ services:
       TZ: ${TZ:-America/Chicago}
       WXKIT_VNC_PASSWORD: ${WXKIT_VNC_PASSWORD:-}   # VNC starts on demand; empty: no password (loopback only)
       TWIN_OS_RELEASE: ${TWIN_OS_RELEASE:-arch}     # "debian" to show the real base system
+      TWIN_PROFILE_TEMPLATE: ${TWIN_PROFILE_TEMPLATE:-starter}   # first start only: starter (setup wizard) or sandbox-agent (大肥鱼)
     volumes:
       - twin-data:/data
       # Secrets (DEEPSEEK_API_KEY=…, Telegram id= / hash=, …) as the profile's .env:

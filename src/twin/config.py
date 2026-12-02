@@ -136,6 +136,7 @@ class MindConfig:
 @dataclass
 class AgentConfig:
     dry_run: bool = True           # log replies instead of sending
+    setup_done: bool = True        # False (profiles/starter): the console opens the first-run wizard
     takeover_minutes: float = 15   # stay silent in a chat after the human types there
     context_messages: int = 30
     exemplars: int = 8

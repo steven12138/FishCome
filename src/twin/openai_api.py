@@ -345,6 +345,7 @@ class Bridge:
         return {"chats": self.hub.inbox(), "takeover": gate.snapshot() if gate else None,
                 "dry_run": self.cfg.agent.dry_run, "preview_only": self.preview_only(), "time": time.time(),
                 "channels": self._channel_statuses(),
+                "setup_needed": not self.cfg.agent.setup_done,
                 "errors": self.store.recent_errors(3, since=time.time() - 600),
                 "paused_for": round(max(0.0, self.hub.mind.paused_until - time.time())),
                 "alerts": self.store.owner_alerts(True, 10),

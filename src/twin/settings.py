@@ -92,6 +92,10 @@ SCHEMA: tuple[Section, ...] = (
     Section("agent_takeover", "接管", (
         Field("takeover_minutes", "float", "其他通道默认接管时长（分钟）", "会话可在接管时钟里单独设置。", min=0, max=1440),
     ), page="wechat", target="agent"),
+    # Not shown on any settings page: the console's first-run wizard saves it when it finishes.
+    Section("agent_setup", "首次设置", (
+        Field("setup_done", "bool", "首次设置已完成"),
+    ), page="setup", target="agent"),
     Section("agent_legacy", "回复引擎", (
         Field("loop", "select", "回复引擎", "focus：单一主循环（一个人同时看所有聊天）；留空：旧的每聊天一个会话。改完需重启桥。",
               options=("focus", ""), restart=True),

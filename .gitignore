@@ -20,6 +20,9 @@ profiles/sandbox-agent/*
 !profiles/sandbox-agent/config.default.toml
 !profiles/sandbox-agent/seed.json
 !profiles/sandbox-agent/references/
+!profiles/starter/
+profiles/starter/*
+!profiles/starter/config.default.toml
 dist/*
 !dist/wechat-universal-4.1.13.29-x86_64.deb
 !dist/wechat-universal-bwrap.tar.gz

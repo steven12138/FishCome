@@ -14,6 +14,7 @@ import MemoryPanel from './components/MemoryPanel';
 import InitiativePanel from './components/InitiativePanel';
 import WeChatPanel from './components/WeChatPanel';
 import TelegramPanel from './components/TelegramPanel';
+import SetupWizard from './components/SetupWizard';
 import TakeoverPrompt from './components/TakeoverPrompt';
 
 type Tab = 'chats' | 'loop' | 'life' | 'memory' | 'initiative' | 'wechat' | 'telegram' | 'status' | 'settings';
@@ -48,6 +49,7 @@ export default function App() {
 	const mobile = useMobile();
 	const tab = useTwin((s) => s.tab) as Tab;
 	const [confirmLive, setConfirmLive] = useState(false);
+	const [setupLater, setSetupLater] = useState(() => sessionStorage.getItem('twinSetupLater') === '1');
 	const channelErrors = useRef(new Map<string, string>());
 	const [notifyPermission, setNotifyPermission] = useState<string>(
 		typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
@@ -98,6 +100,14 @@ export default function App() {
 	return (
 		<div className="flex h-screen max-h-[100dvh] w-full max-w-full flex-col">
 			<TakeoverPrompt />
+			{inbox?.setup_needed && !setupLater && (
+				<SetupWizard
+					onClose={() => {
+						sessionStorage.setItem('twinSetupLater', '1');
+						setSetupLater(true);
+					}}
+				/>
+			)}
 			<ConfirmDialog
 				show={confirmLive}
 				title="开启自动发送？"
@@ -125,6 +135,17 @@ export default function App() {
 					</div>
 
 					<div className="ml-auto flex items-center gap-2 text-xs">
+						{inbox?.setup_needed && setupLater && (
+							<button
+								className="whitespace-nowrap rounded-lg bg-amber-100 px-2 py-1 text-amber-800 hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-300"
+								onClick={() => {
+									sessionStorage.removeItem('twinSetupLater');
+									setSetupLater(false);
+								}}
+							>
+								继续设置
+							</button>
+						)}
 						{notifyPermission === 'default' && (
 							<button
 								className="hidden whitespace-nowrap rounded-lg px-2 py-1 text-base-500 hover:bg-base-100 sm:inline-block dark:hover:bg-base-850"

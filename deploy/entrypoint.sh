@@ -45,9 +45,12 @@ if [ "${TWIN_OS_RELEASE:-arch}" != debian ]; then
 fi
 
 # -- first start: the shipped profile ----------------------------------------------------------------------
+# profiles/starter (default) opens a setup wizard in the console; TWIN_PROFILE_TEMPLATE=sandbox-agent
+# starts as 大肥鱼 instead.
 if [ ! -f "$PROFILE/config.default.toml" ]; then
-    cp -r /app/profiles/sandbox-agent/. "$PROFILE/"
-    echo "profile: 第一次启动，放好了默认 profile（$PROFILE）"
+    template="${TWIN_PROFILE_TEMPLATE:-starter}"
+    cp -r "/app/profiles/$template/." "$PROFILE/"
+    echo "profile: 第一次启动，放好了 $template profile（$PROFILE）；打开控制台按向导设置"
 fi
 if [ ! -f "$BOX/config.json" ]; then
     cat > "$BOX/config.json" <<EOF

@@ -68,6 +68,7 @@ export type TwinInbox = {
 	errors?: TwinError[];
 	channels?: { name: string; ready?: boolean; error?: string }[];
 	paused_for?: number;
+	setup_needed?: boolean;
 	alerts?: { id: number; ts: number; channel: string; chat: string; title: string; reason: string; urgency: string; turn_id: string }[];
 	doing?: { activity?: string; note?: string; until?: string };
 };

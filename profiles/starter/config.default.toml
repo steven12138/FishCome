@@ -1,0 +1,58 @@
+# Starter profile: the same engine and switches as profiles/sandbox-agent (大肥鱼), without a
+# character. The console's first-run wizard fills in who it is, the model and WeChat login; every
+# field is editable later under 「设置」. Copied to config.toml (git-ignored) on first start.
+
+[llm]
+# DeepSeek for everything until you pick something else in 「设置 › 模型与 API」.
+focus_backend = "deepseek:deepseek-flash"
+writer_backend = ""
+backend = "deepseek:deepseek-flash"
+fallback = []
+deepseek_model = "deepseek-flash"
+focus_effort = "medium"
+max_tokens = 10240
+timeout = 25.0
+
+[agent]
+setup_done = false          # the console opens the first-run wizard until this is true
+loop = "focus"
+owner_name = "我"
+self_identity = ""          # empty: it speaks as you; or give it a name of its own
+owner_ids = []
+owner_names = []
+persona = ""
+dry_run = true              # preview: drafts wait for your approval in 「会话」
+exemplars = 8
+web_access = true
+python_tools = true
+lookups = true
+natural_replies = true
+draw_memes = false          # needs the ChatGPT subscription (codex login)
+never_sleeps = false
+
+[wechat]
+enabled = true
+source = "native"
+instance = "sandbox:agent"
+scope = "all"
+backfill = 0
+cat_mode_enabled = true
+flood_guard = true
+voice_transcribe = true
+native_vision_reply = true
+sticker_download = true
+
+[groups]
+mode = "mentions"           # only when @-mentioned or replied to; 「设置 › 说话与节奏」 for more
+threshold = 1.0
+
+[mind]
+presence = false
+
+[exploration]
+heartbeat = true
+contextual_heartbeat = true
+interval_minutes = 60
+daily_limit = 3
+firefox_cookies = false
+interests = []
