@@ -37,11 +37,11 @@ export default function LifePanel() {
 	return (
 		<>
 			{chain && <TurnChain turnId={chain.turn_id} title={chain.title} onClose={() => setChain(null)} />}
-			<div className="mx-auto grid max-w-5xl gap-4 p-4 text-sm md:grid-cols-2">
-				{error && <div className="text-red-500 md:col-span-2">{error}</div>}
+			<div className="mx-auto grid max-w-7xl items-start gap-4 p-4 text-sm lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+				{error && <div className="text-red-500 lg:col-span-2">{error}</div>}
 				{data && (
 					<>
-						<section className={`${card} md:col-span-2`}>
+						<div className="flex min-w-0 flex-col gap-4">						<section className={`${card}`}>
 							{data.life?.now?.kind ? (
 								<div className="flex items-center gap-3">
 									<span className="text-3xl">{ICON[data.life.now.kind] ?? '•'}</span>
@@ -69,71 +69,6 @@ export default function LifePanel() {
 								</div>
 							)}
 						</section>
-
-						{stream && (
-							<section className={`${card} md:col-span-2`}>
-								<h3 className="mb-1 font-medium">思路流</h3>
-								<div className="mb-2 text-[11px] text-base-400">
-									全局思路窗口有 {stream.in_context} 条记录。当前群聊和私聊的近期原文在各自的会话记忆里查看。
-								</div>
-								{stream.summary && (
-									<div className="mb-2 rounded-xl bg-base-50 p-2 text-xs text-base-600 dark:bg-base-900 dark:text-base-300">
-										<span className="font-medium">更早的摘要：</span>
-										{stream.summary}
-									</div>
-								)}
-								{!!stream.open_threads?.length && (
-									<div className="mb-2 text-xs">
-										<span className="font-medium">答应了还没办：</span>
-										{stream.open_threads.map((t: any, i: number) => (
-											<div key={i} className="ml-2 text-base-600 dark:text-base-300">
-												· {t.todo}{' '}
-												<span className="text-base-400">
-													（{t.chat} · {t.since}）
-												</span>
-											</div>
-										))}
-									</div>
-								)}
-								<div className="max-h-96 overflow-y-auto font-mono text-[11px] leading-5">
-									{[...(stream.entries ?? [])].reverse().map((e: any) => (
-										<div key={e.id} className="flex gap-2 border-b border-base-50 last:border-0 dark:border-base-900">
-											<span className="shrink-0 text-base-400">{clock(e.ts)}</span>
-											<span className={`w-10 shrink-0 ${STREAM_TONE[e.kind] ?? ''}`}>{STREAM[e.kind] ?? e.kind}</span>
-											<span className="w-24 shrink-0 truncate text-base-500">{e.chat}</span>
-											<span className="min-w-0 break-words">{e.text}</span>
-										</div>
-									))}
-								</div>
-							</section>
-						)}
-
-						<section className={`${card} md:col-span-2`}>
-							<h3 className="mb-1 font-medium">循环记录</h3>
-							<div className="mb-2 text-[11px] text-base-400">
-								agent 自己的每一步：安排做什么、上网的每一步、要不要主动找人。点开看完整的输入、思考和原始输出。
-							</div>
-							{(data.turns ?? []).length ? (
-								data.turns.map((t: any) => (
-									<button
-										key={t.turn_id}
-										className="flex w-full items-center gap-2 border-b border-base-100 py-1.5 text-left text-xs last:border-0 hover:bg-base-50 dark:border-base-850 dark:hover:bg-base-900"
-										onClick={() => setChain({ turn_id: t.turn_id, title: `${KIND[t.kind] ?? t.kind} · ${clock(t.ts)}` })}
-									>
-										<span className="w-14 shrink-0 tabular-nums text-base-400">{clock(t.ts)}</span>
-										<span className="w-14 shrink-0 rounded bg-base-100 px-1.5 text-center text-[11px] dark:bg-base-850">{KIND[t.kind] ?? t.kind}</span>
-										<span className="shrink-0 text-base-500">{t.reason}</span>
-										<span className="truncate">→ {t.summary}</span>
-										<span className="ml-auto shrink-0 text-base-400">
-											{t.steps} 次模型调用 · <span className="underline">决策链</span>
-										</span>
-									</button>
-								))
-							) : (
-								<div className="text-xs text-base-400">还没有记录（重启后开始记录）</div>
-							)}
-						</section>
-
 						<section className={card}>
 							<h3 className="mb-2 font-medium">今天做了什么</h3>
 							{(data.life?.history ?? []).length ? (
@@ -152,52 +87,6 @@ export default function LifePanel() {
 								<div className="text-xs text-base-400">还没有</div>
 							)}
 						</section>
-
-						<section className={card}>
-							<h3 className="mb-2 font-medium">想主动找谁</h3>
-							{(data.initiative?.log ?? []).length ? (
-								[...data.initiative.log].reverse().map((e: any, i: number) => (
-									<div key={i} className="border-b border-base-100 py-1.5 text-xs last:border-0 dark:border-base-850">
-										<div className="flex gap-2">
-											<span className="tabular-nums text-base-400">{clock(e.ts)}</span>
-											<span className="text-base-500">{e.reason}</span>
-											<span className={`ml-auto ${e.outcome === '发了' ? 'font-medium text-violet-600 dark:text-violet-400' : 'text-base-400'}`}>
-												{e.outcome}
-												{e.to ? ` → ${e.to}` : ''}
-											</span>
-										</div>
-										{e.why && <div className="text-base-500">理由：{e.why}</div>}
-										{e.lines && <div className="text-base-700 dark:text-base-300">「{e.lines.join(' / ')}」</div>}
-										{e.finding && <div className="truncate text-base-400">看到的：{e.finding}</div>}
-									</div>
-								))
-							) : (
-								<div className="text-xs text-base-400">还没想过（拿起手机或刷到好东西时会考虑，每天最多 {data.initiative?.per_day} 次）</div>
-							)}
-						</section>
-
-						<section className={card}>
-							<h3 className="mb-2 font-medium">上网看到的</h3>
-							{(data.findings ?? []).length ? (
-								data.findings.map((f: any, i: number) => (
-									<div key={i} className="border-b border-base-100 py-1.5 text-xs last:border-0 dark:border-base-850">
-										<div className="flex gap-2">
-											<span className="tabular-nums text-base-400">{clock(f.ts)}</span>
-											<span className="font-medium">{f.topic}</span>
-										</div>
-										{f.quote && <div className="text-base-600 dark:text-base-300">{f.quote}</div>}
-										{f.source && (
-											<a className="break-all text-blue-600 underline dark:text-blue-400" href={f.source} target="_blank" rel="noreferrer">
-												{f.source}
-											</a>
-										)}
-									</div>
-								))
-							) : (
-								<div className="text-xs text-base-400">还没有</div>
-							)}
-						</section>
-
 						<section className={card}>
 							<h3 className="mb-2 font-medium">注意力（看消息的顺序）</h3>
 							{(data.mind?.queue ?? []).map((q: any, i: number) => (
@@ -223,6 +112,113 @@ export default function LifePanel() {
 										))
 								: !(data.mind?.queue ?? []).length && <div className="text-xs text-base-400">现在没有在等的</div>}
 						</section>
+						<section className={card}>
+							<h3 className="mb-2 font-medium">想主动找谁</h3>
+							{(data.initiative?.log ?? []).length ? (
+								[...data.initiative.log].reverse().map((e: any, i: number) => (
+									<div key={i} className="border-b border-base-100 py-1.5 text-xs last:border-0 dark:border-base-850">
+										<div className="flex gap-2">
+											<span className="tabular-nums text-base-400">{clock(e.ts)}</span>
+											<span className="text-base-500">{e.reason}</span>
+											<span className={`ml-auto ${e.outcome === '发了' ? 'font-medium text-violet-600 dark:text-violet-400' : 'text-base-400'}`}>
+												{e.outcome}
+												{e.to ? ` → ${e.to}` : ''}
+											</span>
+										</div>
+										{e.why && <div className="text-base-500">理由：{e.why}</div>}
+										{e.lines && <div className="text-base-700 dark:text-base-300">「{e.lines.join(' / ')}」</div>}
+										{e.finding && <div className="truncate text-base-400">看到的：{e.finding}</div>}
+									</div>
+								))
+							) : (
+								<div className="text-xs text-base-400">还没想过（拿起手机或刷到好东西时会考虑，每天最多 {data.initiative?.per_day} 次）</div>
+							)}
+						</section>
+						</div>
+						<div className="flex min-w-0 flex-col gap-4">						{stream && (
+							<section className={`${card}`}>
+								<h3 className="mb-1 font-medium">思路流</h3>
+								<div className="mb-2 text-[11px] text-base-400">
+									全局思路窗口有 {stream.in_context} 条记录。当前群聊和私聊的近期原文在各自的会话记忆里查看。
+								</div>
+								{stream.summary && (
+									<div className="mb-2 rounded-xl bg-base-50 p-2 text-xs text-base-600 dark:bg-base-900 dark:text-base-300">
+										<span className="font-medium">更早的摘要：</span>
+										{stream.summary}
+									</div>
+								)}
+								{!!stream.open_threads?.length && (
+									<div className="mb-2 text-xs">
+										<span className="font-medium">答应了还没办：</span>
+										{stream.open_threads.map((t: any, i: number) => (
+											<div key={i} className="ml-2 text-base-600 dark:text-base-300">
+												· {t.todo}{' '}
+												<span className="text-base-400">
+													（{t.chat} · {t.since}）
+												</span>
+											</div>
+										))}
+									</div>
+								)}
+								<div className="max-h-[28rem] overflow-y-auto font-mono text-[11px] leading-5">
+									{[...(stream.entries ?? [])].reverse().map((e: any) => (
+										<div key={e.id} className="flex gap-2 border-b border-base-50 last:border-0 dark:border-base-900">
+											<span className="shrink-0 text-base-400">{clock(e.ts)}</span>
+											<span className={`w-10 shrink-0 ${STREAM_TONE[e.kind] ?? ''}`}>{STREAM[e.kind] ?? e.kind}</span>
+											<span className="w-24 shrink-0 truncate text-base-500">{e.chat}</span>
+											<span className="min-w-0 break-words">{e.text}</span>
+										</div>
+									))}
+								</div>
+							</section>
+						)}
+						<section className={`${card}`}>
+							<h3 className="mb-1 font-medium">循环记录</h3>
+							<div className="mb-2 text-[11px] text-base-400">
+								agent 自己的每一步：安排做什么、上网的每一步、要不要主动找人。点开看完整的输入、思考和原始输出。
+							</div>
+							{(data.turns ?? []).length ? (
+								data.turns.map((t: any) => (
+									<button
+										key={t.turn_id}
+										className="flex w-full items-center gap-2 border-b border-base-100 py-1.5 text-left text-xs last:border-0 hover:bg-base-50 dark:border-base-850 dark:hover:bg-base-900"
+										onClick={() => setChain({ turn_id: t.turn_id, title: `${KIND[t.kind] ?? t.kind} · ${clock(t.ts)}` })}
+									>
+										<span className="w-14 shrink-0 tabular-nums text-base-400">{clock(t.ts)}</span>
+										<span className="w-14 shrink-0 rounded bg-base-100 px-1.5 text-center text-[11px] dark:bg-base-850">{KIND[t.kind] ?? t.kind}</span>
+										<span className="shrink-0 text-base-500">{t.reason}</span>
+										<span className="truncate">→ {t.summary}</span>
+										<span className="ml-auto shrink-0 text-base-400">
+											{t.steps} 次模型调用 · <span className="underline">决策链</span>
+										</span>
+									</button>
+								))
+							) : (
+								<div className="text-xs text-base-400">还没有记录（重启后开始记录）</div>
+							)}
+						</section>
+						<section className={card}>
+							<h3 className="mb-2 font-medium">上网看到的</h3>
+							{(data.findings ?? []).length ? (
+								data.findings.map((f: any, i: number) => (
+									<div key={i} className="border-b border-base-100 py-1.5 text-xs last:border-0 dark:border-base-850">
+										<div className="flex gap-2">
+											<span className="tabular-nums text-base-400">{clock(f.ts)}</span>
+											<span className="font-medium">{f.topic}</span>
+										</div>
+										{f.quote && <div className="text-base-600 dark:text-base-300">{f.quote}</div>}
+										{f.source && (
+											<a className="break-all text-blue-600 underline dark:text-blue-400" href={f.source} target="_blank" rel="noreferrer">
+												{f.source}
+											</a>
+										)}
+									</div>
+								))
+							) : (
+								<div className="text-xs text-base-400">还没有</div>
+							)}
+						</section>
+						</div>
 					</>
 				)}
 			</div>

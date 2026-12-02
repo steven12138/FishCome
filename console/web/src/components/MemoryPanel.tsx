@@ -100,6 +100,8 @@ export default function MemoryPanel() {
 		}
 	};
 
+	// What each chat likes to talk about is managed on the 主动 tab; here only the rules.
+	const blocks = (data?.blocks ?? []).filter((b) => b.label !== 'interests');
 	if (!data) return <div className="mx-auto max-w-5xl p-4 text-sm text-base-400">{error || '读取中…'}</div>;
 	return (
 		<div className="mx-auto max-w-5xl p-4 text-sm">
@@ -183,20 +185,19 @@ export default function MemoryPanel() {
 
 			<section className="mt-3">
 				<h3 className="mb-2 font-medium">
-					记忆块 <span className="text-xs font-normal text-base-500">每行一条；写回复时带上并照做；空闲整理只会往你改过的块里加，不会删</span>
+					记忆块 <span className="text-xs font-normal text-base-500">每行一条；写回复时带上并照做；空闲整理只会往你改过的块里加，不会删。每个聊天爱聊什么在「主动」页。</span>
 				</h3>
-				{!data.blocks.length ? (
+				{!blocks.length ? (
 					<div className="rounded-2xl border border-dashed border-base-200 p-4 text-xs text-base-400 dark:border-base-800">还没有记下任何规矩。</div>
 				) : (
 					<div className="grid gap-3 md:grid-cols-2">
-						{data.blocks.map((b) => {
+						{blocks.map((b) => {
 							const k = key(b);
 							return (
 								<div key={k} className="rounded-2xl border border-base-100 p-3 dark:border-base-850">
 									<div className="mb-1 flex items-center gap-2">
 										<span className="rounded bg-base-100 px-1.5 text-[11px] dark:bg-base-850">{kind(b.scope)}</span>
 										<span className="truncate font-medium">{b.name}</span>
-										{b.label === 'interests' && <span className="text-[11px] text-base-400">爱聊</span>}
 										<span className="ml-auto shrink-0 text-[11px] text-base-400">
 											{byLabel(b.by)} · {ago(b.updated)}
 										</span>

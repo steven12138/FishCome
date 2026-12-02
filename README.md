@@ -2,6 +2,96 @@
 
 Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节奏：聊天由消息触发，兴趣探索由本机命令或空闲心跳触发。微信默认只在本地预览回复，是否真正发送由 `dry_run` 控制；OpenAI 兼容入口（`/v1/chat/completions`）只写本地的 `api` 会话。
 
+## 安装
+
+三种方式任选其一。它们共用同一套代码、同一个 profile（默认是小号「大肥鱼」，见下一节）和同一个控制台。
+
+| 方式 | 适合 | 微信画在哪 |
+|---|---|---|
+| A. Arch 桌面 | 你自己的电脑，有 Wayland/X11 桌面 | 桌面窗口（也可以改成虚拟屏幕） |
+| B. Debian / Ubuntu 主机 | 服务器或没有 AUR 的机器 | 没有桌面时自动用虚拟屏幕，网页 VNC 可看 |
+| C. 容器（podman / docker） | 想一条命令部署、和宿主机隔开 | 容器里的虚拟屏幕，网页 VNC 可看 |
+
+微信必须是 **4.1.13.29**：wxkit 读数据库、点按钮用的原生偏移只在这个版本上验证过。B、C 用的是从一台装好的机器打包出来的安装包：在那台机器上运行 `scripts/pack-wechat.sh`，会得到 `dist/wechat-universal-4.1.13.29-x86_64.tar.zst`（会校验 Build ID）。这个包是微信本体，只在你自己的机器之间拷，别公开分发。
+
+### A. Arch 桌面
+
+```sh
+sudo pacman -S --needed git podman gdb bubblewrap nodejs npm qrencode zbar
+paru -S wechat-universal-bwrap          # 微信 4.1.13.29（AUR）
+git clone <这个仓库> twin && cd twin
+uv sync --locked
+(cd console/web && npm install && npm run build)
+cp .env.example .env                    # 填 DEEPSEEK_API_KEY 等，见下面「第一次启动」
+TWIN_CONTAINER_ENGINE=podman scripts/twin-browser.sh build   # 浏览器容器（可选，读网页用）
+scripts/agent.sh start
+```
+
+打开 http://127.0.0.1:8768/ 。
+
+AUR 上的 `wechat-universal-bwrap` 可能已经升级到更新的版本。装完用 `readelf -n /opt/wechat-universal/wechat | grep 'Build ID'` 核对，应当是 `893653acb7746a5fc008abacf6aa380b7c26398d`；不对的话，用别处打包的 4.1.13.29 包解压到 `/`（`sudo tar --zstd -C / -xf dist/wechat-universal-*.tar.zst`）。
+
+### B. Debian 12+ / Ubuntu 22.04+
+
+```sh
+git clone <这个仓库> twin && cd twin
+# 把 pack-wechat.sh 打出来的包放进 dist/
+scripts/install-debian.sh --vnc
+```
+
+脚本会做这些事：
+- 装依赖：bubblewrap、Xvfb、x11vnc/noVNC、gdb、微信要的库、中文字体、podman，以及沙盒 Python 联网用的 passt。
+- 把微信装到 `/opt/wechat-universal`。
+- 装 uv 和 Python 依赖。
+- 设置小号沙盒（加了 `--vnc` 就同时开 VNC 5900 和网页 VNC 6080）。
+- 检查 user namespace 和 ptrace 能不能用：Ubuntu 24.04 默认限制 user namespace，脚本会告诉你要改哪个 sysctl。
+
+然后按方式 A 的最后几步走：构建控制台、填 `.env`、`scripts/agent.sh start`。没有桌面时，微信自动画在虚拟屏幕上。
+
+### C. 容器
+
+```sh
+git clone <这个仓库> twin && cd twin
+cp .env.example .env                    # 先建好再启动：不存在的话 compose 会建一个同名目录
+deploy/build.sh                         # 打包微信（需要本机装着它）并构建 localhost/twin:latest（约 3.8 GB）
+cd deploy && podman compose up -d       # 或 docker compose up -d
+```
+
+一个容器里有微信（虚拟屏幕 + noVNC）、桥和控制台、Chromium、SearXNG，数据都在 `twin-data` 卷里。每个部署有自己随机生成的 machine-id。端口只开在本机回环：
+- 8768：控制台和接口
+- 6080：网页 VNC
+- 5900：VNC
+
+在服务器上，先用隧道转到本机：`ssh -L 8768:127.0.0.1:8768 -L 6080:127.0.0.1:6080 服务器`。
+
+要搬到没有微信的机器：`podman save localhost/twin:latest | zstd > twin.tar.zst`，拷过去后执行 `zstd -d < twin.tar.zst | podman load`。更多见 [deploy/README.md](deploy/README.md)。
+
+### 第一次启动
+
+1. **密钥**（`.env`）：
+   - 至少要有 `DEEPSEEK_API_KEY`。
+   - 想用 ChatGPT 订阅跑主循环和画图，先在本机执行 `codex login`。容器里要把 `~/.codex` 挂进去，见 compose 里的注释。
+   - 别的 OpenAI 兼容服务，在控制台「设置 › 模型与 API」里添加。
+2. **登录微信**：用**你自己的小号**扫码，下面三种方式任选：
+   - 控制台「微信」页会显示二维码；
+   - 也可以打开网页 VNC 直接操作；
+   - 或者用命令行：`.venv/bin/python -m wxkit login --instance sandbox:agent --watch`。容器里换成 `podman exec -it twin twin-entrypoint wxkit login --instance sandbox:agent --watch`。
+
+   第一次登录时会自动抓数据库密钥。之后记住的账号会自动点登录，手机上确认一下就行。
+3. **主人身份**：控制台「设置 › 基本」里填你自己的 wxid 和群昵称。
+4. **开始发消息前**：默认是预览模式（只出草稿，你批准才发）。顶栏可以切成自动发送，也可以在会话里单独给某个对话开自动。
+5. **可选**：
+   - 「主动」页决定它能在哪些聊天主动开话题。
+   - 「设置 › 主动与兴趣」可以填 Telegram 新闻频道，Telegram 的登录步骤见下面「Telegram」一节。
+
+### 更新
+
+```sh
+git pull && uv sync --locked && (cd console/web && npm install && npm run build)
+scripts/agent.sh reload                 # 只重启桥；微信不动
+# 容器：deploy/build.sh && cd deploy && podman compose up -d
+```
+
 ## 开箱即用：大肥鱼（sandbox 小号 profile）
 
 仓库里带着完整（已脱敏）的人格：
@@ -12,16 +102,9 @@ Twin 是一个用个人表达习惯参与即时聊天的 agent。它有两种节
 
 聊天记录、人物档案、日记、媒体都不在仓库里，各自从零开始积累。架构见 `docs/ARCHITECTURE.md`。
 
-需要的东西（Arch Linux + Wayland 上验证）：
+安装和第一次启动见上面「安装」。
 
-1. **代码与依赖**：`uv sync --locked`；Node.js（构建控制台）；`podman`；`gdb`；`bubblewrap`；`sqlcipher`。
-2. **密钥**：`cp .env.example .env`，至少填 `DEEPSEEK_API_KEY`。画图和主 LLM 用 ChatGPT 订阅：`codex login`。
-3. **沙盒微信**：装 `wechat-universal`（4.1.13）。第 6 步会按 `[wechat] instance` 自动启动沙盒；第一次要用 `python -m wxkit login --instance sandbox:agent` 扫码登录**你自己的小号**，之后记住的账号会自动点登录。
-4. **填主人身份**：`profiles/sandbox-agent/config.toml`（第一次启动后生成，也可以先手动从 `config.default.toml` 复制）里 `[agent] owner_ids / owner_names` 填你自己的 wxid 和群昵称；不填也能跑，只是没有"主人"。
-5. **控制台**：`cd console/web && npm install && npm run build`（React，产物在 `console/dist`，由桥直接提供）。
-6. **启动**：`scripts/agent.sh start`（沙盒微信 + 桥和控制台 8768、浏览器容器 8771、SearXNG 8772，已在运行的部分跳过），打开 http://127.0.0.1:8768/ 。
 
-服务器或要容器化部署见 [deploy/README.md](deploy/README.md)；Debian 主机安装用 `scripts/install-debian.sh`。
 
 `firefox_cookies = true` 会读**本机**当前 Firefox 的登录态，不想要就关掉。
 
