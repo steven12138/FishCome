@@ -13,7 +13,6 @@ profiles/*/config.toml.bak-*
 config.toml
 config.toml.bak-*
 tests
-scripts/re
 **/__pycache__
 **/node_modules
 dist/*

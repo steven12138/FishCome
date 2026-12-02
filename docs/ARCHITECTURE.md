@@ -1,7 +1,7 @@
 # Twin 架构说明
 
 > 截至 2026-11-29，描述的是**当前在跑的代码**（sandbox 小号 profile，`[agent] loop = "focus"`）。
-> 设计取向写在最后一节；改动记录看 `NOTES.md`。
+> 设计取向写在最后一节；改动记录看 git log，早期的需求和调研在 [history/](history/)。
 
 ## 1. 一句话
 
@@ -28,7 +28,7 @@ Twin 是一个在微信里"像一个人一样活着"的 agent：**一个人、�
                        │  │  OpenAI 兼容接口 /v1 + 控制台 API /api/*                        │    │
                        │  └──────┬───────────────┬────────────────┬───────────────────────┘    │
                        │         │               │                │                            │
-                       │  Open WebUI 分叉 :3001   浏览器容器 :8771   SearXNG :8772                 │
+                       │  控制台（桥提供）:8768   浏览器容器 :8771   SearXNG :8772                │
                        │  (Twin 接管台：会话/主循环/  (Playwright Chromium， (本地元搜索，         │
                        │   日常/记忆/状态/设置)       带主人 Firefox cookie)  360/搜狗/Bing…)     │
                        └───────────────────────────────────────────────────────────────────────┘
@@ -40,11 +40,11 @@ Twin 是一个在微信里"像一个人一样活着"的 agent：**一个人、�
 |---|---|---|---|
 | 沙盒微信 | `wxkit sandbox` 的 supervisor + bwrap 里的 WeChat 4.1.13 | — | `python -m wxkit sandbox start agent`（独立于桥，重启桥不重启微信） |
 | Twin 桥 | `python -m twin api --root profiles/sandbox-agent --channel wechat` | 8768 | `scripts/agent.sh start/reload`（经 `scripts/twin-sandbox.sh`） |
-| 控制台 | Open WebUI 分叉（`~/Documents/ddd/open-webui`，分支 `twin`） | 3001 | `scripts/agent.sh`（`twin-sandbox.sh webui`） |
+| 控制台 | `console/web`（React），构建产物由桥直接在 `/` 提供 | 8768 | 和桥一起（`cd console/web && npm run build` 后刷新即可） |
 | 浏览器 | podman 容器 `twin-browser`（`browser/Dockerfile`，Playwright `launchServer`） | 8771 | `scripts/twin-browser.sh` |
 | 搜索 | podman 容器 `twin-search`（SearXNG，`browser/searxng/settings.yml`） | 8772 | `scripts/twin-search.sh` |
 
-主 profile（`scripts/twin.sh`，桥 8766、控制台 3000、数据在 `./data`）是主人自己微信的那一套，开发目标是 sandbox profile（`TWIN_PROFILE=agent`，数据在 `profiles/sandbox-agent/data`）。
+主 profile（`scripts/twin.sh`，桥和控制台都在 8766、数据在 `./data`）是主人自己微信的那一套，开发目标是 sandbox profile（`TWIN_PROFILE=agent`，数据在 `profiles/sandbox-agent/data`）。
 
 ---
 
@@ -58,7 +58,7 @@ src/
 │   ├── settings.py          可编辑设置的单一 schema：控制台设置页、热生效 / 需重启、写回 config.toml
 │   ├── events.py            Message：所有通道统一的消息类型
 │   ├── hub.py               中枢：接通道、存消息、路由到主循环、deliver 发出、主人接管时钟
-│   ├── openai_api.py        FastAPI：/v1/chat/completions（WebUI 当模型用）+ /api/*（控制台）
+│   ├── openai_api.py        FastAPI：/v1/chat/completions（OpenAI 兼容）+ /api/*（控制台）
 │   ├── brain.py             /api/brain/*、/api/focus/state、/api/tools/*（时间线、主循环状态、外部大脑接缝）
 │   ├── focus/               ★ 主循环（当前在用）
 │   │   ├── loop.py          FocusLoop：注意力、turn、planner 轮、reply/speak、排队、空闲任务
@@ -87,7 +87,7 @@ src/
 │   │                        python（bwrap 沙盒）、draw（Codex 生图）、runner、deepseek_search
 │   └── agent.py / session.py / core.py / mind.py / group.py / lookup.py / interests.py
 │                            旧的"每个聊天一个 actor"流水线（loop≠focus 时用，见 §12）
-└── wxkit/                   驱动 Linux 微信 4.1.13 的库（可单独用）
+wxkit/（git 子模块，github.com/steven12138/wxkit）驱动 Linux 微信 4.1.13 的库，可单独用，src/wxkit/ 下：
     ├── sandbox.py           沙盒客户端：bwrap、目录映射、私有 D-Bus、supervisor、密钥断点
     ├── instance.py          区分宿主微信 / 沙盒微信进程与账号
     ├── native.py            底层：会话列表、读消息行（只读内存）、gdb 发送、新鲜度检查
@@ -275,13 +275,13 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 
 桥同时是：
 
-- **OpenAI 兼容模型** `/v1/chat/completions`：WebUI 把 Twin 当一个叫 `twin` 的模型，对话走 `api` 通道进同一个 Hub，决策链作为 `reasoning_content` 返回。
+- **OpenAI 兼容模型** `/v1/chat/completions`：其他客户端可以把 Twin 当一个叫 `twin` 的模型，对话走 `api` 通道进同一个 Hub，决策链作为 `reasoning_content` 返回。
 - **控制台 API**（`openai_api.py`、`brain.py`），只接受 loopback（`netguard.py` 防 DNS rebinding / CSRF）：
   - 会话与接管：`/api/inbox`、`/api/chat`、`/api/takeover*`、`/api/send_mode`、`/api/dry_run`、`/api/preview/send|discard`、`/api/reply`、`/api/send_image`
   - 主循环与状态：`/api/focus/state`、`/api/brain/timeline`、`/api/stream`、`/api/turn`、`/api/status`、`/api/usage`、`/api/life`
   - 记忆：`/api/memory_blocks`、`/api/memory_tidy`、`/api/remember`
   - 设置：`/api/settings`（GET 描述、POST 应用 + 写回 config.toml；模型切换类热生效，其余标注"需重启"）
-- **前端**：Open WebUI 分叉里的 `src/lib/components/twin/`——`TwinConsole`（顶栏：桌面通知、自动发送/审批、在线状态）、`ChatList/ChatPanel`（会话）、`LoopPanel`（主循环时间线 + 当前上下文）、`LifePanel`（日常）、`MemoryPanel`（记忆/档案/规矩块）、`StatusPanel`（用量、通道）、`SettingsPanel`（含 planner/writer 一键切换）、`TakeoverPrompt`、`TurnChain`。改完用 `scripts/build-webui.sh` 构建。
+- **前端**：`console/web/src`（React + Vite + Tailwind）——`App.tsx`（顶栏：桌面通知、自动发送/审批、在线状态；首次设置向导）、`ChatList/ChatPanel`（会话）、`LoopPanel`（主循环时间线 + 当前上下文）、`LifePanel`（日常）、`MemoryPanel`（规矩块）、`InitiativePanel`（主动）、`WeChatPanel`、`TelegramPanel`、`StatusPanel`（用量、通道）、`SettingsPanel`（模型服务、各页设置）、`TakeoverPrompt`、`TurnChain`。改完 `npm run build`，桥直接提供。
 
 **发送模式**：`dry_run`（全局审批）/ 每个聊天的 send_mode / 接管（静音）/ 主人刚说过话的暂停，都在 Hub 和 `blocked()` 里统一生效。审批模式下 agent 的话变成 preview 草稿，由主人在控制台发或丢。
 
@@ -290,13 +290,13 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 ## 11. 运行与运维
 
 ```
-scripts/agent.sh start | stop | restart | reload | status | logs [bridge|webui|browser|search]
+scripts/agent.sh start | stop | restart | reload | status | logs [wechat|bridge|browser|search]
 python -m wxkit sandbox start|stop|restart|status agent      # 沙盒微信本身，桥不碰它
-scripts/build-webui.sh                                       # 重新构建控制台前端
+(cd console/web && npm run build)                            # 重新构建控制台前端
 ```
 
 - `reload`：只重启桥让 `src/` 改动生效（停之前最多等 60s 让正在发的话发完）；`status` 会提示"src 比正在跑的进程新"。
-- 日志：`profiles/sandbox-agent/data/logs/bridge.log`、`webui.log`、`browser.log`。
+- 日志：`profiles/sandbox-agent/data/logs/bridge.log`、`browser.log`、`search.log`。
 - 调试首选 `traces` 表：`stage` 有 `turn_start / planner_request / planner_response / tool / reply_request / speech / interrupted_rewrite / dropped_after_glance / stale_sent_anyway / turn_end` 等。
 - 密钥：`.env`（`DEEPSEEK_API_KEY` 等）；ChatGPT 订阅用 `codex login` 留下的 `~/.codex/auth.json`。
 - 没有 systemd，全部是后台进程 + pid 文件（`data/run/`）。

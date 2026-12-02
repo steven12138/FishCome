@@ -42,7 +42,7 @@ scripts/agent.sh start                             # 小号 profile：桥 + 控�
 
 运行 `uv run --locked pytest -q` 可验证会话并发、打断、回执、接管、Telethon 原生事件、微信通道分条与方向识别、决策链 traces、风格画像、观察台读取、真实 Chromium 操作和隔离 Python。现阶段的测试衡量机制是否正确。个性还原度需要本人对匿名场景回复的偏好或真实留出样本来评估。
 
-历史交接记录见 [HANDOFF-2026-11-26.md](HANDOFF-2026-11-26.md)；群聊动态相关性、接管状态机和分阶段 UI 计划见 [PLAN-twin-ui.md](PLAN-twin-ui.md)。
+早期的需求、调研和计划文档在 [history/](history/)。
 
 ## 控制台开发
 
