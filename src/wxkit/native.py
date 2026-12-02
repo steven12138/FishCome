@@ -154,7 +154,7 @@ def _maps(pid: int) -> list[str]:
 def _base_address(pid: int) -> int:
     for line in _maps(pid):
         fields = line.split()
-        if len(fields) >= 6 and fields[-1] == str(WECHAT_EXE) and fields[2] == "00000000":
+        if len(fields) >= 6 and fields[5] == str(WECHAT_EXE) and fields[2] == "00000000":   # may end " (deleted)"
             return int(fields[0].split("-")[0], 16)
     raise NativeError("找不到微信可执行文件的加载地址")
 
@@ -206,6 +206,50 @@ def sqlcipher(database: Path, query: str, timeout: float = 5.0, caches: list[Pat
 
 # ---------------------------------------------------------------------------
 # Native adapter
+
+
+def _chatroom_nicknames(buffer: bytes) -> dict[str, str]:
+    """chat_room.ext_buffer (protobuf): repeated field 1 = {1: wxid, 2: group nickname, 4: inviter}."""
+    def varint(data: bytes, i: int) -> tuple[int, int]:
+        value = shift = 0
+        while True:
+            byte = data[i]
+            i += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                return value, i
+
+    def fields(data: bytes):
+        i = 0
+        while i < len(data):
+            key, i = varint(data, i)
+            kind = key & 7
+            if kind == 0:
+                value, i = varint(data, i)
+            elif kind == 2:
+                size, i = varint(data, i)
+                value, i = data[i:i + size], i + size
+            elif kind == 5:
+                value, i = data[i:i + 4], i + 4
+            elif kind == 1:
+                value, i = data[i:i + 8], i + 8
+            else:
+                return
+            yield key >> 3, value
+
+    names: dict[str, str] = {}
+    try:
+        for number, entry in fields(buffer):
+            if number != 1 or not isinstance(entry, bytes):
+                continue
+            member = dict(fields(entry))
+            username, nick = member.get(1), member.get(2)
+            if isinstance(username, bytes) and isinstance(nick, bytes) and nick:
+                names[username.decode("utf-8", "replace")] = nick.decode("utf-8", "replace")
+    except (IndexError, UnicodeError):
+        pass
+    return names
 
 
 class WeChatNative:
@@ -874,6 +918,78 @@ class WeChatNative:
         self.contacts()
         return self._verified_accounts.copy()
 
+    def members(self, chat: str) -> list[dict[str, str]]:
+        """A group's members as the @ picker knows them: wxid, group nickname (if set), remark,
+        nickname and their pinyin. From contact.db (chatroom_member + chat_room.ext_buffer)."""
+        if not chat.endswith("@chatroom"):
+            raise NativeError("只有群聊有成员列表")
+        hexed = lambda column: f"HEX(CAST(coalesce({column},'') AS BLOB))"  # noqa: E731
+        room = self._sql("contact/contact.db",
+                         f"SELECT id, HEX(ext_buffer) FROM chat_room WHERE username = '{chat}'")
+        if not room or "|" not in room[0]:
+            raise NativeError(f"找不到群 {chat} 的成员信息")
+        room_id, buffer = room[0].split("|", 1)
+        group_nicks = _chatroom_nicknames(bytes.fromhex(buffer))
+        usernames = [bytes.fromhex(u).decode() for u in self._sql(
+            "contact/contact.db",
+            "SELECT HEX(CAST(n.username AS BLOB)) FROM chatroom_member m JOIN name2id n "
+            f"ON n.rowid = m.member_id WHERE m.room_id = {int(room_id)}") if u]
+        people: dict[str, dict[str, str]] = {}
+        for table in ("stranger", "contact"):                 # a friend's own row wins
+            columns = ", ".join(hexed(c) for c in ("username", "remark", "nick_name", "quan_pin",
+                                                   "pin_yin_initial", "remark_quan_pin",
+                                                   "remark_pin_yin_initial"))
+            for line in self._sql("contact/contact.db", f"SELECT {columns} FROM {table}"):
+                parts = [bytes.fromhex(p).decode("utf-8", "replace") for p in line.split("|")]
+                if len(parts) == 7 and parts[0] in usernames:
+                    people[parts[0]] = dict(zip(("remark", "nick", "pinyin", "initials",
+                                                 "remark_pinyin", "remark_initials"), parts[1:]))
+        return [{"username": u, "group_nick": group_nicks.get(u, ""),
+                 **people.get(u, {"remark": "", "nick": ""})} for u in usernames]
+
+    def find_member(self, chat: str, query: str) -> list[dict[str, str]]:
+        """Members matching ``query`` the way the @ picker searches: group nickname, remark,
+        nickname, wxid, or pinyin (full or initials). Best matches first: exact, prefix, substring."""
+        want = query.strip().lstrip("@").casefold()
+        if not want:
+            return []
+        scored = []
+        for member in self.members(chat):
+            fields = [member.get(k, "") for k in ("group_nick", "remark", "nick", "username", "pinyin",
+                                                  "initials", "remark_pinyin", "remark_initials")]
+            names = [f.casefold() for f in fields if f]
+            rank = (0 if want in names else 1 if any(n.startswith(want) for n in names)
+                    else 2 if any(want in n for n in names) else None)
+            if rank is not None:
+                scored.append((rank, member))
+        scored.sort(key=lambda pair: pair[0])
+        return [dict(m, rank=rank) for rank, m in scored]
+
+    def resolve_member(self, chat: str, who: str) -> str:
+        """A wxid, or a name the way the @ list finds it -> the member's wxid. Raises when nobody
+        or more than one member matches best (exact beats prefix beats substring)."""
+        if any(m["username"] == who for m in self.members(chat)):
+            return who
+        found = self.find_member(chat, who)
+        if not found:
+            raise NativeError(f"群里没有叫 {who!r} 的人")
+        best = [m for m in found if m["rank"] == found[0]["rank"]]
+        if len(best) > 1:
+            names = "、".join(m["group_nick"] or m.get("remark") or m.get("nick") or m["username"]
+                             for m in best[:6])
+            raise NativeError(f"{who!r} 对应好几个人：{names}；说得更具体一点")
+        return best[0]["username"]
+
+    def member_name(self, chat: str, username: str) -> str:
+        """How a group member shows up in this group: group nickname, else remark, else nickname."""
+        try:
+            member = next((m for m in self.members(chat) if m["username"] == username), None)
+        except NativeError:
+            member = None
+        if member:
+            return member["group_nick"] or member.get("remark") or member.get("nick") or username
+        return self.display_name(username)
+
     def display_name(self, username: str) -> str:
         if username == "filehelper":
             return "文件传输助手"
@@ -979,6 +1095,9 @@ class WeChatNative:
             reports = self._run_gdb(pid, {**config, "mode": "stage"})
         if "NATIVE_DRAFT_VERIFIED" not in reports:
             return reports
+        staged = next((r.split(" ", 1)[1] for r in reports if r.startswith("NATIVE_DRAFT_TEXT ")), None)
+        if staged is not None:
+            config = {**config, "message": json.loads(staged)}
         click_attempted = False
         try:
             for _ in range(5):
@@ -1006,10 +1125,17 @@ class WeChatNative:
         return reports
 
     @queued
-    def send(self, chat: str, text: str, *, seen_id: int | None = None) -> Receipt:
+    def send(self, chat: str, text: str, *, seen_id: int | None = None,
+             mentions: list[str] | tuple[str, ...] = ()) -> Receipt:
+        """Send ``text``; in a group, ``mentions`` (wxids) are @-ed first, the way WeChat's own
+        @ picker inserts them (a real mention: the member is notified, not just "@name" text)."""
         text = text.strip()
         if not text or len(text) > 150 or "\0" in text:
             raise NativeError("微信单条消息需要 1–150 个字符")
+        if mentions and not chat.endswith("@chatroom"):
+            raise NativeError("只有群聊里能 @ 人")
+        wanted = list(dict.fromkeys(self.resolve_member(chat, m) for m in mentions))
+        pairs = [[m, self.member_name(chat, m)] for m in wanted]
         binary = text.encode()
         if len(binary) > 600:
             raise NativeError("微信单条消息编码后过长")
@@ -1022,6 +1148,7 @@ class WeChatNative:
         reports = self._send_in_background(pid, {
             "base": base, "view": widgets.view, "editor": widgets.editor,
             "button": widgets.button, "recipient": chat, "message": text, "seen_id": seen_id,
+            **({"mentions": pairs} if pairs else {}),
         })
         if "NATIVE_CLICK_STARTED" in reports:
             self.instance.restore_focus(before)
@@ -1033,7 +1160,7 @@ class WeChatNative:
         try:
             rows = self.snapshot(chat, after=(baseline.local_id if baseline else 0), limit=10)
             for row in reversed(rows):
-                if row.text == text and row.sender == self.owner:
+                if row.sender == self.owner and (row.text == text or (pairs and row.text.endswith(text))):
                     return Receipt(row.local_id, row.timestamp_ms / 1000, True, True,
                                    tuple(reports))
         except NativeError:

@@ -10,7 +10,8 @@
     wxkit check [--instance ...]                       process, account, keys, native objects
     wxkit keys [--instance ...] --trap 300 [--click]   capture database keys at login (breakpoint)
     wxkit chats|contacts [--instance ...]              list the chat list / contacts
-    wxkit send --to NAME --text TEXT [--image PATH]    send as the logged-in account
+    wxkit send --to NAME --text TEXT [--image PATH] [--at NAME ...]   send as the logged-in account
+                                                    (--at: real @ in a group, by wxid or name/pinyin)
     wxkit watch [--instance ...]                       print incoming messages (wechaty-style loop)
     wxkit serve [--instance ...] [--port 8790]         HTTP + SSE API for other bots
 """
@@ -155,7 +156,13 @@ async def cmd_send(args):
         names = [bot.display_name(a) for a in similar[:10]]
         print(f"找不到唯一的 {args.to}" + (f"，匹配到 {len(similar)} 个：{names}" if similar else ""))
         return 1
-    message = await target.say(FileBox.from_file(args.image) if args.image else args.text)
+    if args.at:
+        if not target.id.endswith("@chatroom") or args.image:
+            print("--at 只能和 --text 一起发到群里")
+            return 1
+        message = await bot.say(target.id, args.text, mentions=args.at)
+    else:
+        message = await target.say(FileBox.from_file(args.image) if args.image else args.text)
     _print({"to": target.id, "id": message.id if message else None})
     return 0
 
@@ -244,6 +251,7 @@ def main(argv=None):
     send.add_argument("--to", required=True)
     send.add_argument("--text", default="")
     send.add_argument("--image")
+    send.add_argument("--at", action="append", default=[], help="@ a group member (wxid or name); repeatable")
     sub.add_parser("watch")
     serve = sub.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")

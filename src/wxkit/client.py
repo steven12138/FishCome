@@ -225,10 +225,30 @@ class Room(Contact):
     def type(self) -> ContactType:
         return ContactType.Unknown
 
-    async def say(self, something: "str | FileBox", *mentions: Contact) -> "Message | None":
-        if mentions and isinstance(something, str):
-            something = " ".join(f"@{c.display_name()}" for c in mentions) + " " + something
-        return await self.bot.say(self.id, something)
+    async def say(self, something: "str | FileBox", *mentions: "Contact | str") -> "Message | None":
+        """wechaty's room.say(text, ...mentionList): real @ mentions (the members are notified).
+        A mention is a Contact, a wxid, or a name as the @ list finds it (group nickname, remark,
+        nickname, pinyin)."""
+        ids = [m.id if isinstance(m, Contact) else m for m in mentions]
+        return await self.bot.say(self.id, something, mentions=ids)
+
+    async def member_all(self, query: str | None = None) -> list[Contact]:
+        """wechaty's room.memberAll(query): every member, or the matches for a name, best first."""
+        native = self.bot.native
+        if query:
+            found = await asyncio.to_thread(native.find_member, self.id, query)
+        else:
+            found = await asyncio.to_thread(native.members, self.id)
+        return [Contact(self.bot, m["username"]) for m in found]
+
+    async def member(self, query: str) -> Contact | None:
+        """wechaty's room.member(query): the one member a name points to (None if none or several)."""
+        try:
+            return Contact(self.bot, await asyncio.to_thread(self.bot.native.resolve_member, self.id, query))
+        except NativeError:
+            return None
+
+    memberAll = member_all
 
     def __repr__(self):
         return f"Room({self.id!r}, {self.topic()!r})"
@@ -763,8 +783,10 @@ class Bot:
                 if any(want in (info.get(k) or "").casefold() for k in ("remark", "nick"))]
 
     # -- sending ----------------------------------------------------------------------------
-    async def say(self, to: str | Contact, something: "str | FileBox") -> Message | None:
-        """Send text (split into WeChat-sized bubbles) or a picture; returns the last sent row."""
+    async def say(self, to: str | Contact, something: "str | FileBox", *,
+                  mentions: list[str] | tuple[str, ...] = ()) -> Message | None:
+        """Send text (split into WeChat-sized bubbles) or a picture; returns the last sent row.
+        ``mentions`` (groups only: wxids or names) are real @ mentions on the first bubble."""
         chat = to.id if isinstance(to, Contact) else to
         if isinstance(something, Contact):
             raise NotImplementedError("名片发送还不支持")
@@ -774,8 +796,9 @@ class Bot:
             if isinstance(something, FileBox):
                 return await self._send_image(chat, something)
             last = None
-            for piece in chunk_text(str(something), MAX_TEXT):
-                receipt = await asyncio.to_thread(self.native.send, chat, piece)
+            for index, piece in enumerate(chunk_text(str(something), MAX_TEXT)):
+                receipt = await asyncio.to_thread(self.native.send, chat, piece,
+                                                  mentions=list(mentions) if index == 0 else [])
                 if not receipt.confirmed:
                     raise DeliveryError("微信没有返回匹配的回执，请核对聊天记录", code="unconfirmed")
                 last = Message(self, NativeMessage(chat, receipt.local_id, int(receipt.timestamp * 1000), piece,

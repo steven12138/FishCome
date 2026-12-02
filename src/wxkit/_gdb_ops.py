@@ -1,5 +1,6 @@
 """Run one verified draft or click test on the main thread of the pinned client build."""
 
+import json
 import struct
 import time
 
@@ -298,12 +299,58 @@ def run_test(config):
     def button_enabled():
         return not bool(struct.unpack('<I', read(button + 0x128, 4))[0] & 4)
 
+    owned = []                     # heap blocks this call allocated (libc++ string bodies)
+
+    def std_string(address, text):
+        """Write a libc++ std::string holding ``text`` (UTF-8) at ``address``."""
+        data = text.encode()
+        if len(data) <= 22:                                   # short form: size << 1, bytes inline
+            inferior.write_memory(address, bytes([len(data) << 1]) + data + b'\0' * (23 - len(data)))
+            return
+        capacity = (len(data) + 16) & ~15
+        body = int(call(0xA66E210, 'void *', ('long',), (capacity,)))
+        if not body:
+            raise RuntimeError('String allocation failed')
+        owned.append(body)
+        inferior.write_memory(body, data + b'\0')
+        inferior.write_memory(address, struct.pack('<QQQ', capacity | 1, len(data), body))
+
+    def insert_mention(username, name):
+        """ChatInputView::InsertMention(kernel::AtUsersMemberInfo): what picking someone in the
+        @ list (or "@" on an avatar) does. The struct is {username, name, display name} (0x48)."""
+        info = int(call(0xA66E210, 'void *', ('long',), (0x60,)))
+        argv = int(call(0xA66E210, 'void *', ('long',), (16,)))
+        if not info or not argv:
+            raise RuntimeError('Mention allocation failed')
+        try:
+            inferior.write_memory(info, b'\0' * 0x60)
+            std_string(info, username)
+            std_string(info + 0x18, name)
+            std_string(info + 0x30, name)
+            write_pointer(argv, 0)
+            write_pointer(argv + 8, info)
+            # ChatInputView::qt_static_metacall(view, InvokeMetaMethod, 12 = InsertMention, argv)
+            call(0x45F4180, 'void', ('void *', 'int', 'int', 'void **'), (view, 0, 12, argv))
+        finally:
+            call(0xA66E220, 'void', ('void *',), (info,))
+            call(0xA66E220, 'void', ('void *',), (argv,))
+
+    def insert_plain_text(data):
+        # QTextEdit::qt_static_metacall(editor, InvokeMetaMethod, 27 = insertPlainText(QString), argv)
+        write_pointer(scratch, data)
+        write_pointer(scratch + 8, 0)
+        write_pointer(scratch + 16, scratch)
+        call(0x9FB9F80, 'void', ('void *', 'int', 'int', 'void **'), (editor, 0, 27, scratch + 8))
+
     validate_route()
     scratch = int(call(0xA66E210, 'void *', ('long',), (32,)))
     if not scratch:
         raise RuntimeError('Failed to allocate debugger argument storage')
     try:
         mode = config['mode']
+        if mode == 'read':
+            print('NATIVE_EDITOR_TEXT ' + json.dumps(editor_text()), flush=True)
+            return
         if mode in ('inspect', 'clear', 'click'):
             matched = editor_text() == marker
             enabled = button_enabled()
@@ -348,10 +395,24 @@ def run_test(config):
             raise RuntimeError('Qt allocation did not return the verified layout')
         inferior.write_memory(input_data + 4, struct.pack('<I', count))
         inferior.write_memory(input_data + offset, encoded + b'\0\0')
-        set_editor_text(input_data)
+        mentions = config.get('mentions') or []
+        if mentions:
+            for username, name in mentions:
+                insert_mention(username, name)
+            insert_plain_text(input_data)
+        else:
+            set_editor_text(input_data)
         try:
             validate_route()
-            text_matches = editor_text() == marker
+            staged = editor_text()
+            if mentions:
+                # Each mention is an embedded object (U+FFFC, like a picture), then the text. Report the
+                # exact draft so the caller's inspect / click / clear check against it.
+                print('NATIVE_DRAFT_TEXT ' + json.dumps(staged), flush=True)
+                text_matches = staged.endswith(marker) and staged.count('\ufffc') == len(mentions)
+                marker = staged
+            else:
+                text_matches = staged == marker
             send_enabled = button_enabled()
             print(f'NATIVE_STAGE_STATE text_matches={text_matches} send_enabled={send_enabled}', flush=True)
             if not text_matches:
@@ -368,6 +429,8 @@ def run_test(config):
     finally:
         if input_data:
             release_qstring(input_data)
+        for body in owned:
+            call(0xA66E220, 'void', ('void *',), (body,))
         call(0xA66E220, 'void', ('void *',), (scratch,))
 
 

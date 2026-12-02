@@ -169,7 +169,9 @@ class Instance:
             raise NativeError(f"需要恰好一个运行中的{where}进程，当前找到 {len(pids)} 个")
         pid = pids[0]
         try:
-            if Path(f"/proc/{pid}/exe").readlink() != WECHAT_EXE:
+            # " (deleted)": the package was reinstalled under a running client (same version, e.g. a
+            # pkgrel bump). The running image is still checked by its Build ID (native._build_matches).
+            if str(Path(f"/proc/{pid}/exe").readlink()).removesuffix(" (deleted)") != str(WECHAT_EXE):
                 raise NativeError("微信可执行文件与已验证版本不一致")
         except OSError as error:
             raise NativeError("无法读取微信进程信息") from error
