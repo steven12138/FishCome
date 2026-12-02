@@ -153,6 +153,7 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export type Key = { channel: string; chat: string };
+export type TwinBlocked = { channel: string; chat: string; title: string; ts: number };
 
 type TwinUsageRow = {
 	provider: string;
@@ -189,6 +190,9 @@ export const twin = {
 	discardPreview: (k: Key, id?: string) => call('/api/preview/discard', { ...k, id }),
 	remember: (k: Key) => call<{ impression: string }>('/api/remember', k),
 	wake: (k: Key) => call<{ message: TwinMessage }>('/api/wake', k),
+	blacklist: () => call<{ chats: TwinBlocked[] }>('/api/blacklist'),
+	setBlocked: (k: Key, blocked: boolean, title?: string) =>
+		call<{ moved: number; chats: TwinBlocked[] }>('/api/blacklist', { ...k, blocked, title }),
 	life: () => call<any>('/api/life'),
 	timeline: (since = 0) => call<{ seq: number; events: any[] }>(`/api/brain/timeline?since=${since}&limit=400`),
 	focusState: () => call<any>('/api/focus/state'),

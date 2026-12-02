@@ -109,7 +109,7 @@ SCHEMA: tuple[Section, ...] = (
               options=("native", "notifications"), restart=True),
         Field("reply_chats", "lines", "参与的会话（一行一个）", "显示名或微信号", restart=True),
         Field("scope", "select", "桌面通知覆盖范围", options=("list", "private", "all")),
-        Field("blocklist", "lines", "忽略会话（一行一个）", "显示名或会话 ID"),
+        Field("blocklist", "lines", "忽略会话（一行一个，不聊也不看）", "显示名或会话 ID；也可以在聊天页点「拉黑」"),
         Field("confirm_seconds", "float", "新消息等你决定（秒）",
               "接管台开着时，预览模式的私聊先等你选。超时交给 agent，设为 0 则直接处理。", min=0, max=300),
         Field("cat_mode_enabled", "bool", "允许聊天开启猫娘模式", "私聊和群聊都可以；对方明确说「变猫娘」之类才生效。"),

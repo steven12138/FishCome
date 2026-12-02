@@ -439,7 +439,8 @@ class WeChat:
                    quote: bool = False, mentions: list[str] | tuple[str, ...] = ()) -> Message:
         if not self.allows(target.chat_id):
             raise ValueError("WeChat 会话不在回复范围内")
-        chunks = chunk_text(text, self.config.max_chars)
+        from ..smileys import outgoing
+        chunks = chunk_text(outgoing(text), self.config.max_chars)
         if not chunks:
             raise ValueError("空的微信回复")
         # Let the owner keep using WeChat without holding this chat for minutes.

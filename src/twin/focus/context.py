@@ -31,6 +31,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 
 from ..events import Message
+from ..smileys import annotate
 from . import prompts
 
 log = logging.getLogger(__name__)
@@ -50,9 +51,9 @@ def speaker(m: Message, owner_name: str = "") -> str:
 
 def render_message(m: Message) -> str:
     stamp = time.strftime("%H:%M:%S", time.localtime(m.ts))
-    quote = f"（回复 {m.quote[:160]}）" if m.quote else ""
+    quote = f"（回复 {annotate(m.quote[:160])}）" if m.quote else ""
     flag = "[@了我]" if m.mentions_me else ("[回复我]" if m.reply_to_me else "")
-    return f"{stamp}[msg_id:{m.msg_id}][{speaker(m)}]{flag}{quote}{m.render(1200)}"
+    return f"{stamp}[msg_id:{m.msg_id}][{speaker(m)}]{flag}{quote}{annotate(m.render(1200))}"
 
 
 class ChatIds:

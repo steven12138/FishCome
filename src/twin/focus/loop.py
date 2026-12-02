@@ -256,6 +256,17 @@ class FocusLoop:
         self.ensure_running()
         self.wake.set()
 
+    def forget_chat(self, key: tuple):
+        """A blacklisted chat: drop whatever was waiting to be looked at there."""
+        key = tuple(key)
+        self.pending.pop(key, None)
+        self.debouncers.pop(key, None)
+        self.internal_due.pop(key, None)
+        if self.attending == key:
+            self.attending, self.attending_until = None, 0.0
+        if self.wait_key == key:
+            self.wait_until = self.wait_key = None
+
     def finish_wait(self, reason: str):
         if self.wait_until is None:
             return
@@ -877,8 +888,6 @@ class FocusLoop:
             self.loaded_tools = ["list_chats", "open_chat", "search_messages"]
             if self.leisure_turn and "web_lookup" in self.tools.allowed():
                 self.loaded_tools.append("web_lookup")     # free time: reading a page is in reach
-            if "read_news" in self.tools.allowed():
-                self.loaded_tools.append("read_news")      # the news channels I follow are on the phone
         self.leisure_turn = False
         self.store.trace(self.turn_id, MAIN, "turn_start", {"chat": list(key), "context_chars": self.mind.size()})
         try:

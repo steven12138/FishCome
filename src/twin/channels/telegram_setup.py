@@ -94,7 +94,7 @@ class TelegramSetup:
         want_channel = bool(self.authorized and cfg.enabled)
         if want_channel and not self._running(self.channel_task):
             channel = tg.Telegram(self.client, cfg.reply_chats, owns_client=False)
-            self.hub.channels["telegram"] = channel
+            self.hub.add_channel(channel)
             from ..hub import supervise_channel
             self.channel_task = asyncio.create_task(supervise_channel(channel, self.hub))
         elif not want_channel:

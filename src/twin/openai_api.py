@@ -250,6 +250,8 @@ class Bridge:
         self.app.post("/api/remember")(self.api_remember)
         self.app.post("/api/wake")(self.api_wake)
         self.app.post("/api/engage")(self.api_engage)
+        self.app.get("/api/blacklist")(self.api_blacklist)
+        self.app.post("/api/blacklist")(self.api_blacklist_set)
         self.app.get("/api/life")(self.api_life)
         self.app.get("/api/media/{name}")(self.api_media)
         self.app.get("/api/stream")(self.api_stream)
@@ -1031,6 +1033,20 @@ class Bridge:
         async def act(body):
             until = self.hub.engage(self._key(body), float(body.get("minutes", 30)))
             return {"engaged_until": until or None}
+        return await self._control(request, act)
+
+    async def api_blacklist(self):
+        return {"chats": self.store.blocked_chats()}
+
+    async def api_blacklist_set(self, request: Request):
+        """{channel, chat, blocked: true|false, title?}: blacklist a chat for good, or undo it."""
+        async def act(body):
+            key = self._key(body)
+            if body.get("blocked", True):
+                moved = self.hub.block(key, str(body.get("title") or ""))
+            else:
+                moved = self.hub.unblock(key)
+            return {"moved": moved, "chats": self.store.blocked_chats()}
         return await self._control(request, act)
 
     async def api_wake(self, request: Request):

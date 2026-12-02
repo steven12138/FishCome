@@ -66,6 +66,26 @@ def open_post(store, post_id: int) -> dict | None:
             "text": row[3], "link": row[4]}
 
 
+def _sources(msg) -> list[tuple[str, str]]:
+    """The addresses behind hyperlinked words in a post, minus Telegram's own (the channel's
+    "投稿 / 茶馆" footer, links to other channels)."""
+    from telethon.tl.types import MessageEntityTextUrl
+    out, seen = [], set()
+    try:
+        pairs = msg.get_entities_text(MessageEntityTextUrl)
+    except Exception:
+        return []
+    for entity, label in pairs:
+        url = (entity.url or "").strip()
+        if not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        if url.split("//", 1)[1].startswith(("t.me/", "telegram.me/", "telegram.org/")):
+            continue
+        seen.add(url)
+        out.append((" ".join(label.split())[:40] or url, url))
+    return out[:6]
+
+
 class TelegramNews:
     """Polls the configured channels with the owner's Telegram session; stores posts, sends nothing."""
 
@@ -114,7 +134,13 @@ class TelegramNews:
             text = (msg.message or "").strip()
             if not text:
                 continue        # photo/video-only posts: nothing to read
-            link = f"https://t.me/{username}/{msg.id}" if username else ""
+            sources = _sources(msg)
+            if sources:
+                # msg.message is plain text: a hyperlinked word ("githubstatus.com", "BiliBili") loses
+                # its address. Keep them, so the post can be shared with its source.
+                text = text[:5400] + "\n\n链接：\n" + "\n".join(f"- {label}：{url}" for label, url in sources)
+            # A private channel's post has no public address; its source is the next best link.
+            link = f"https://t.me/{username}/{msg.id}" if username else (sources[0][1] if sources else "")
             rows.append((channel, msg.id, msg.date.timestamp(), title, text[:6000], link))
         if rows:
             with self.store.db:

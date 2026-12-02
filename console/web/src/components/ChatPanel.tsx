@@ -332,6 +332,26 @@ export default function ChatPanel({ chat, dryRun, onBack }: { chat: TwinChat; dr
 								叫醒 agent
 							</button>
 							<button
+								className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950"
+								disabled={busy.block}
+								title="永久拉黑：agent 不再回这个对话，也不再看它的消息（已有记录移出它能看到的范围）。可以在「设置 › 黑名单」里恢复"
+								onClick={async () => {
+									if (!confirm(`拉黑「${chat.title || chat.chat}」？agent 以后不聊也不看这个对话，可以在「设置 › 黑名单」恢复。`)) return;
+									setBusy((b) => ({ ...b, block: true }));
+									try {
+										await twin.setBlocked(key, true, chat.title);
+										toast.success('已拉黑');
+										await refreshTwin();
+										onBack();
+									} catch (e) {
+										toast.error(errText(e));
+										setBusy((b) => ({ ...b, block: false }));
+									}
+								}}
+							>
+								拉黑
+							</button>
+							<button
 								className={`rounded-lg px-2.5 py-1.5 hover:bg-base-100 dark:hover:bg-base-850 ${showInfo ? 'bg-base-100 dark:bg-base-850' : ''}`}
 								onClick={() => setShowInfo(!showInfo)}
 							>

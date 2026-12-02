@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from ..events import Message
+from ..smileys import annotate
 from ..llm.base import LLMError
 from . import prompts
 
@@ -54,12 +55,12 @@ def dialogue(messages: list[Message], target: str = "") -> str:
     for m in messages:
         who = "我" if m.outgoing else (m.sender_name or "对方")
         stamp = time.strftime("%H:%M", time.localtime(m.ts))
-        quote = f"（回复 {m.quote[:100]}）" if m.quote else ""
+        quote = f"（回复 {annotate(m.quote[:100])}）" if m.quote else ""
         mark = " ←要回应的这条" if target and m.msg_id == target else ""
         if m.outgoing and m.kind in MEDIA_LABELS and not (m.text or "").strip():
             said = f"〈我发了一张{MEDIA_LABELS[m.kind]}，没有文字〉"
         else:
-            said = m.render(600)
+            said = annotate(m.render(600))
         lines.append(f"[{stamp}] {who}{quote} 说：{said}{mark}")
     return "\n".join(lines)
 
@@ -190,7 +191,7 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
         found = next((m for m in history if m.msg_id == target), None)
         if found:
             who = "我自己" if found.outgoing else (found.sender_name or "对方")
-            target_block = f"你要回应的是 {who} 的这句：{found.render(400)}"
+            target_block = f"你要回应的是 {who} 的这句：{annotate(found.render(400))}"
     if answer_act:
         context = dialogue(history[-6:], target)
     else:
@@ -305,6 +306,9 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
     # Persona and the owner's real lines are stable per chat: keeping them in the system message
     # lets DeepSeek's prefix cache reuse them across replies (the dialogue itself changes).
     system = "你在微信里聊天。只输出要发出去的话。\n\n" + persona_block
+    if key[0] == "wechat":
+        from ..smileys import writer_note
+        system += "\n\n" + writer_note()
     if getattr(cfg.agent, "humanize", True):
         from .humanize import CHAT_RULES
         system += "\n\n" + CHAT_RULES

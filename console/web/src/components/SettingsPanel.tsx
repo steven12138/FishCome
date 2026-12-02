@@ -2,7 +2,7 @@
 // model services (built-in + OpenAI-compatible) on the 「模型与 API」 page.
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { twin, twinBase, refreshTwin, type TwinField, type TwinSettings, type TwinProvider } from '../lib/twin';
+import { twin, twinBase, refreshTwin, type TwinBlocked, type TwinField, type TwinSettings, type TwinProvider } from '../lib/twin';
 import { ConfirmDialog, errText } from './ui';
 
 type Editable = TwinProvider & { api_key?: string; previous_name?: string; modelsText: string; fetched?: string[]; open?: boolean };
@@ -58,7 +58,7 @@ export default function SettingsPanel() {
 	}, []);
 
 	if (!info) return <div className="p-4 text-sm text-base-400">{error || '读取中…'}</div>;
-	const pages = info.pages ?? [];
+	const pages = [...(info.pages ?? []), { id: 'blacklist', title: '黑名单' }];
 	const changes = info.sections.flatMap((s) =>
 		s.fields.filter((f) => String(draft[id(s.id, f.key)]) !== String(toDraft(f))).map((f) => ({ section: s.id, field: f }))
 	);
@@ -420,6 +420,7 @@ export default function SettingsPanel() {
 						))}
 					{page === 'initiative' && <div className="mb-4 text-xs text-base-400">逐个聊天允许不允许、每个聊天爱聊什么，在顶部「主动」页里设置。</div>}
 					{page === 'wechat' && <div className="mb-4 text-xs text-base-400">微信客户端本身（启动、登录、虚拟屏幕、VNC）在顶部「微信」页。</div>}
+					{page === 'blacklist' && <Blacklist />}
 
 					<div className="sticky bottom-0 flex items-center gap-3 border-t border-base-100 bg-white/90 py-3 backdrop-blur dark:border-base-850 dark:bg-base-900/90">
 						<button
@@ -447,5 +448,59 @@ export default function SettingsPanel() {
 				</div>
 			</div>
 		</>
+	);
+}
+
+// Chats blacklisted from the chat page (「拉黑」): never answered, never read. Unblocking brings
+// their earlier messages back.
+function Blacklist() {
+	const [chats, setChats] = useState<TwinBlocked[] | null>(null);
+	const [busy, setBusy] = useState('');
+	useEffect(() => {
+		twin.blacklist().then((d) => setChats(d.chats), (e) => toast.error(errText(e)));
+	}, []);
+	const unblock = async (c: TwinBlocked) => {
+		setBusy(`${c.channel}/${c.chat}`);
+		try {
+			const d = await twin.setBlocked({ channel: c.channel, chat: c.chat }, false);
+			setChats(d.chats);
+			toast.success(`已恢复「${c.title}」`);
+			await refreshTwin();
+		} catch (e) {
+			toast.error(errText(e));
+		} finally {
+			setBusy('');
+		}
+	};
+	return (
+		<section className={card}>
+			<h3 className="mb-1 text-base font-medium">黑名单</h3>
+			<div className="mb-4 text-xs text-base-500">
+				在聊天页点「拉黑」的对话：agent 不回、不看，新消息不记录，以前的记录也移出它能看到的范围。恢复后以前的记录会回来，拉黑期间的消息不会补上。
+			</div>
+			{chats === null ? (
+				<div className="text-base-400">读取中…</div>
+			) : chats.length ? (
+				<div className="flex flex-col divide-y divide-base-100 dark:divide-base-850">
+					{chats.map((c) => (
+						<div key={`${c.channel}/${c.chat}`} className="flex items-center gap-3 py-2">
+							<span className="rounded bg-base-100 px-1.5 text-[11px] text-base-500 dark:bg-base-850">{c.channel === 'wechat' ? '微信' : c.channel}</span>
+							<span className="truncate">{c.title}</span>
+							<span className="truncate text-xs text-base-400">{c.chat}</span>
+							<span className="ml-auto shrink-0 text-xs text-base-400">{new Date(c.ts * 1000).toLocaleDateString()}</span>
+							<button
+								className="shrink-0 rounded-lg border border-base-200 px-2.5 py-1 hover:bg-base-100 disabled:opacity-50 dark:border-base-800 dark:hover:bg-base-850"
+								disabled={busy === `${c.channel}/${c.chat}`}
+								onClick={() => unblock(c)}
+							>
+								恢复
+							</button>
+						</div>
+					))}
+				</div>
+			) : (
+				<div className="text-base-400">没有拉黑的对话。</div>
+			)}
+		</section>
 	);
 }

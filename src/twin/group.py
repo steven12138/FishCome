@@ -18,6 +18,7 @@ from dataclasses import dataclass
 SPOKEN = ("text", "voice")   # a transcribed voice message is someone talking
 
 from .config import Config
+from . import smileys
 from .events import Message
 
 EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]")
@@ -165,7 +166,7 @@ def evaluate(message: Message, history: list[Message], cfg: Config) -> Relevance
     elif rate >= 6:
         add(-1, "群里消息偏密")
 
-    cleaned = PUNCT.sub("", EMOJI.sub("", text))
+    cleaned = PUNCT.sub("", EMOJI.sub("", smileys.strip(text)))
     emoji_only = not cleaned and bool(text)
     if emoji_only:
         add(-2, "只有表情或标点")

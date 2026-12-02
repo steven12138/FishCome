@@ -47,7 +47,9 @@ class Hub:
     def __init__(self, agent: Agent, channels: list[Channel], output: Callable[[str], None] = print,
                  gate: TakeoverGate | None = None):
         self.agent, self.output, self.gate = agent, output, gate
-        self.channels = {c.name: c for c in channels}
+        self.channels: dict[str, Channel] = {}
+        for channel in channels:
+            self.add_channel(channel)
         self.channel_errors: dict[str, str] = {}
         self.sessions: dict[Chat, SessionActor] = {}
         from .stream import Stream
@@ -122,6 +124,35 @@ class Hub:
         except Exception as error:
             logging.getLogger(__name__).warning("python sandbox: base packages failed: %s", error)
 
+    def add_channel(self, channel: Channel):
+        """Register a channel. Its allows() also says no to blacklisted chats, so no path
+        (replies, initiative, wake, the console's lists) talks there."""
+        if not getattr(channel, "_blacklist_aware", False):
+            store, own = self.agent.store, channel.allows
+            channel.allows = lambda chat_id: not store.blocked((channel.name, chat_id)) and own(chat_id)
+            channel._blacklist_aware = True
+        self.channels[channel.name] = channel
+
+    def block(self, key: Chat, title: str = "") -> int:
+        """Blacklist a chat for good: never answered, never read (see Store.block)."""
+        key = tuple(key)
+        title = title or next((m.chat_title for m in reversed(self.agent.store.recent(key, 5)) if m.chat_title), "")
+        moved = self.agent.store.block(key, title)
+        self.engaged.pop(key, None)
+        self.mind.forget(key, "blacklisted")
+        if self.focus is not None:
+            self.focus.forget_chat(key)
+        log.info("blacklisted %s/%s (%s messages set aside)", *key, moved)
+        return moved
+
+    def unblock(self, key: Chat) -> int:
+        moved = self.agent.store.unblock(tuple(key))
+        # Start from its current end, like a chat that just came into scope: what was said while
+        # it was blacklisted is not replayed.
+        getattr(self.channels.get(key[0]), "cursors", {}).pop(key[1], None)
+        log.info("removed %s/%s from the blacklist (%s messages back)", *key, moved)
+        return moved
+
     def restore_attention(self, only_channel: str | None = None) -> int:
         """Messages that were waiting to be looked at when the process stopped: queue them again."""
         if self.focus is not None:
@@ -152,9 +183,11 @@ class Hub:
             # Written by another bot on the owner's account: not the owner's words,
             # and not a sign that the owner is in this chat.
             message = dataclasses.replace(message, by_agent=True)
+        channel = self.channels.get(message.channel)
+        if message.chat_id in getattr(channel, "blocked", ()):
+            return      # the channel's own blocklist (config): not even stored
         if self.closed or not self.agent.store.add(message):
-            return
-        channel = self.channels[message.channel]
+            return      # already seen, or blacklisted (Store.add refuses those)
         if not channel.allows(message.chat_id):
             return
         self._hear(message)

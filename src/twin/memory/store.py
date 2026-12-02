@@ -89,8 +89,16 @@ class Store:
                 PRIMARY KEY(channel, chat)
             );
             CREATE TABLE IF NOT EXISTS image_jobs (ts REAL PRIMARY KEY, state TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS blocked_chats (
+                channel TEXT, chat TEXT, title TEXT, ts REAL, PRIMARY KEY(channel, chat)
+            );
+            CREATE TABLE IF NOT EXISTS blocked_messages (
+                channel TEXT, chat TEXT, id TEXT, ts REAL, payload TEXT,
+                PRIMARY KEY(channel, chat, id)
+            );
         """)
         self._migrate()
+        self._blocked: set[Chat] = {(c, k) for c, k in self.db.execute("SELECT channel, chat FROM blocked_chats")}
 
     def _migrate(self):
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(turns)")}
@@ -112,10 +120,46 @@ class Store:
         self.db.commit()
 
     def add(self, msg: Message) -> bool:
+        if msg.key in self._blocked:
+            return False
         with self.db:
             cursor = self.db.execute("INSERT OR IGNORE INTO messages VALUES (?,?,?,?,?)",
                                      (*msg.key, msg.msg_id, msg.ts, json.dumps(asdict(msg), ensure_ascii=False)))
         return cursor.rowcount == 1
+
+    # -- blacklist: chats it never talks in and never looks at ------------------------------
+    def blocked(self, key: Chat) -> bool:
+        return tuple(key) in self._blocked
+
+    def blocked_chats(self) -> list[dict]:
+        return [{"channel": c, "chat": k, "title": t or k, "ts": ts} for c, k, t, ts in self.db.execute(
+            "SELECT channel, chat, title, ts FROM blocked_chats ORDER BY ts DESC")]
+
+    def block(self, key: Chat, title: str = "") -> int:
+        """Blacklist a chat. Its stored messages move to blocked_messages, out of every view the
+        agent has (history, search, memory, initiative); new ones are not stored. Returns how
+        many messages were moved."""
+        key = tuple(key)
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO blocked_chats VALUES (?,?,?,?)", (*key, title, time.time()))
+            self.db.execute("INSERT OR IGNORE INTO blocked_messages SELECT channel, chat, id, ts, payload "
+                            "FROM messages WHERE channel=? AND chat=?", key)
+            moved = self.db.execute("DELETE FROM messages WHERE channel=? AND chat=?", key).rowcount
+            for table in ("attention", "previews", "relevance"):
+                self.db.execute(f"DELETE FROM {table} WHERE channel=? AND chat=?", key)
+        self._blocked.add(key)
+        return moved
+
+    def unblock(self, key: Chat) -> int:
+        """Undo block(): the messages come back where they were."""
+        key = tuple(key)
+        with self.db:
+            self.db.execute("DELETE FROM blocked_chats WHERE channel=? AND chat=?", key)
+            self.db.execute("INSERT OR IGNORE INTO messages SELECT channel, chat, id, ts, payload "
+                            "FROM blocked_messages WHERE channel=? AND chat=?", key)
+            moved = self.db.execute("DELETE FROM blocked_messages WHERE channel=? AND chat=?", key).rowcount
+        self._blocked.discard(key)
+        return moved
 
     def update_media(self, key: Chat, msg_id: str, media: str, text: str = "") -> bool:
         """Attach a picture that became readable after the message was stored."""
