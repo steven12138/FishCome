@@ -1088,7 +1088,7 @@ class Bridge:
                     rows.append(f'<label class="check"><input type="hidden" name="{name}" value="off">'
                                 f'<input type="checkbox" name="{name}"{" checked" if value else ""}> '
                                 f'{label}</label>{hint}')
-                elif f["kind"] == "select":
+                elif f["kind"] in ("select", "model"):
                     labels = f.get("option_labels", {})
                     options = "".join(f'<option value="{esc(o)}"{" selected" if o == value else ""}>'
                                       f'{esc(labels.get(o, o))}</option>' for o in f["options"])
