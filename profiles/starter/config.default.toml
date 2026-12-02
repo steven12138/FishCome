@@ -1,12 +1,20 @@
-# Starter profile: the same engine and switches as profiles/sandbox-agent (大肥鱼), without a
-# character. The console's first-run wizard fills in who it is, the model and WeChat login; every
-# field is editable later under 「设置」. Copied to config.toml (git-ignored) on first start.
+# Starter profile: the author's own setup (profiles/sandbox-agent, "大肥鱼") with the character and
+# everything personal taken out. The console's first-run wizard fills in who it is, the model and
+# the WeChat login; every field is editable later under 「设置」. Copied to config.toml (git-ignored)
+# on first start.
+#
+# Differences from the author's live setup, kept on purpose for a first run:
+#   dry_run = true      drafts wait for your approval until you switch to sending (top bar)
+#   flood_guard = true  at most a few messages per chat per 5 minutes
+#   draw_memes = false  drawing needs the ChatGPT subscription (codex login, shared into the
+#                       container with TWIN_CODEX_HOME); turn it on under 「设置 › 能力与工具」
+#   DeepSeek for every role: one API key is enough. With a ChatGPT subscription, set the main loop
+#   to it under 「设置 › 模型与 API」 (DeepSeek then stays behind it as the fallback).
 
 [llm]
-# DeepSeek for everything until you pick something else in 「设置 › 模型与 API」.
-focus_backend = "deepseek:deepseek-flash"
-writer_backend = ""
-backend = "deepseek:deepseek-flash"
+focus_backend = "deepseek:deepseek-flash"     # thinking, tools, memory
+writer_backend = "deepseek:deepseek-flash"    # the words that go out
+backend = "deepseek:deepseek-flash"           # daily life, initiative, idle browsing, image descriptions
 fallback = []
 deepseek_model = "deepseek-flash"
 focus_effort = "medium"
@@ -16,19 +24,28 @@ timeout = 25.0
 [agent]
 setup_done = false          # the console opens the first-run wizard until this is true
 loop = "focus"
-owner_name = "我"
+owner_name = "我"            # what friends call you; the wizard asks
 self_identity = ""          # empty: it speaks as you; or give it a name of its own
-owner_ids = []
+owner_ids = []              # your own wxid(s): what you ask, it takes more seriously
 owner_names = []
-persona = ""
-dry_run = true              # preview: drafts wait for your approval in 「会话」
+dry_run = true
 exemplars = 8
 web_access = true
 python_tools = true
+python_network = true
 lookups = true
 natural_replies = true
-draw_memes = false          # needs the ChatGPT subscription (codex login)
-never_sleeps = false
+draw_memes = false
+never_sleeps = true         # always awake: may rest, but keeps answering
+initiative_mode = "auto"    # may start a conversation with close friends and groups it is active in
+persona = """
+我说话很短，一句能说清就不展开；有时边想边发，一句话拆成几条连着发。
+句末一般不加句号，很少用 emoji，会自然夹杂英文缩写。
+常用的反应：“笑死”“好好”“确实（”“这对吗”“草”；同意就“好耶”“合理的”，觉得离谱就“太好笑了”。
+朋友之间的玩笑、怪问题、梗图，顺着接、装傻、反问都行，让话能继续；不上价值、不讲大道理、不当客服。
+群里：没人找我、话题和我无关就不插嘴，别每句都接；被问到是不是本人、是不是 AI，就照实说。
+没学过、不懂的东西就说不懂，别装懂、别编。
+跟政治沾边的话题我是真的不懂，也有点怕，就像普通人刷到这种东西时的反应，不表态、不展开。"""
 
 [wechat]
 enabled = true
@@ -43,7 +60,7 @@ native_vision_reply = true
 sticker_download = true
 
 [groups]
-mode = "mentions"           # only when @-mentioned or replied to; 「设置 › 说话与节奏」 for more
+mode = "relevant"           # judges the whole conversation and speaks when it concerns it; "mentions": only when @-ed
 threshold = 1.0
 
 [mind]
@@ -52,7 +69,14 @@ presence = false
 [exploration]
 heartbeat = true
 contextual_heartbeat = true
-interval_minutes = 60
+interval_minutes = 15
 daily_limit = 3
-firefox_cookies = false
-interests = []
+max_steps = 8
+browser_ws = "ws://127.0.0.1:8771/twin"   # the browser container (scripts/twin-browser.sh); the container image sets its own
+search_url = "http://127.0.0.1:8772"      # SearXNG (scripts/twin-search.sh); likewise
+firefox_cookies = false                   # true lends your Firefox logins (Zhihu, Bilibili…) to its browser
+interests = [
+    "AI 新闻和好玩的新模型",
+    "科技圈的新鲜事",
+    "最近的梗",
+]
