@@ -77,4 +77,4 @@ ENV WXKIT_CONTAINER=1 WXKIT_HOME=/data/wxkit TWIN_PROFILE_DIR=/data/profile \
 VOLUME /data
 # 3001 console, 8768 bridge, 6080 noVNC, 5900 VNC (browser 7777 and search 8080 stay inside)
 EXPOSE 3001 8768 6080 5900
-ENTRYPOINT ["tini", "--", "twin-entrypoint"]
+ENTRYPOINT ["tini", "-g", "--", "twin-entrypoint"]

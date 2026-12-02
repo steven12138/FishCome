@@ -88,10 +88,12 @@ keep webui env FRONTEND_BUILD_DIR=/opt/twin-webui DATA_DIR=/data/open-webui \
 python -m wxkit sandbox start "$BOX_NAME" > /dev/null
 
 stop() {
+    # tini -g already sent SIGTERM to every process; wait for the bridge (a reply in progress), make
+    # sure WeChat is down, and leave. (No "kill 0": it would signal this shell again — a loop.)
+    trap - TERM INT
     kill -TERM "$bridge" 2>/dev/null || true
     wait "$bridge" 2>/dev/null || true
     python -m wxkit sandbox stop "$BOX_NAME" > /dev/null 2>&1 || true
-    kill 0 2>/dev/null || true
     exit 0
 }
 trap stop TERM INT

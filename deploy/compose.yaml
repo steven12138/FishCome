@@ -15,6 +15,7 @@ services:
     container_name: twin
     hostname: ${TWIN_HOSTNAME:-archlinux}   # part of what WeChat sees as the device
     restart: unless-stopped
+    stop_grace_period: 60s                    # lets a reply in progress finish, then WeChat stops cleanly
     cap_add: [SYS_PTRACE]                     # wxkit drives WeChat with gdb and reads its memory
     shm_size: 1g
     environment:
