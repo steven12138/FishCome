@@ -282,6 +282,13 @@ def capability_note(allowed: set[str]) -> str:
             "；".join(f"{k}（{about(k, allowed)}）" for k in CATALOG) + "。日常聊天通常用不到额外工具。")
 
 
+def _can_draw() -> bool:
+    """Drawing goes through the ChatGPT subscription (codex login) or the codex CLI."""
+    import shutil
+    from ..llm import codex_http
+    return codex_http.available() or bool(shutil.which("codex"))
+
+
 def _grams(text: str) -> Counter:
     s = "".join(text.split()).casefold()
     return Counter(s[i:i + 2] for i in range(len(s) - 1))
@@ -316,7 +323,7 @@ class Toolbox:
                 names |= {"web_lookup", "browse"}
         if self.cfg.agent.python_tools and python_tool.available():
             names |= {"python", "pip_install", "python_reset"}
-        if self.cfg.agent.draw_memes:
+        if self.cfg.agent.draw_memes and _can_draw():
             names.add("draw_meme")
         if hasattr(self.hub.channels.get("wechat"), "send_image"):
             names |= {"send_meme", "save_meme"}

@@ -412,7 +412,9 @@ def models_overview(cfg: Config, hub=None) -> list[dict]:
     if cfg.agent.draw_memes:
         from .llm import codex_http
         model = cfg.llm.draw_model or cfg.llm.focus_model or cfg.llm.codex_model or "gpt-6-luna"
+        from .focus.tools import _can_draw
         rows.append({"role": "画图", "models": [f"codex_http:{model}" if codex_http.available() else "codex_cli"],
+                     "note": "" if _can_draw() else "没有 ChatGPT 登录（codex login），先不画",
                      "keys": ["llm.draw_model"]})
     if cfg.agent.web_access:
         from .tools.deepseek_search import SEARCH_MODEL

@@ -1,15 +1,17 @@
 # Starter profile: the author's own setup (profiles/sandbox-agent, "大肥鱼") with the character and
-# everything personal taken out. The console's first-run wizard fills in who it is, the model and
+# everything personal taken out: the same switches, the same behaviour rules in the persona, and a
+# small starting self in seed.json. The console's first-run wizard fills in who it is, the model and
 # the WeChat login; every field is editable later under 「设置」. Copied to config.toml (git-ignored)
 # on first start.
 #
 # Differences from the author's live setup, kept on purpose for a first run:
 #   dry_run = true      drafts wait for your approval until you switch to sending (top bar)
 #   flood_guard = true  at most a few messages per chat per 5 minutes
-#   draw_memes = false  drawing needs the ChatGPT subscription (codex login, shared into the
-#                       container with TWIN_CODEX_HOME); turn it on under 「设置 › 能力与工具」
 #   DeepSeek for every role: one API key is enough. With a ChatGPT subscription, set the main loop
 #   to it under 「设置 › 模型与 API」 (DeepSeek then stays behind it as the fallback).
+#   No Telegram news channels: add yours under 「Telegram」 after logging in.
+# draw_memes is on, but drawing is only offered once a ChatGPT login (codex login; in Docker shared
+# with TWIN_CODEX_HOME) or the codex CLI is there.
 
 [llm]
 focus_backend = "deepseek:deepseek-flash"     # thinking, tools, memory
@@ -35,17 +37,19 @@ python_tools = true
 python_network = true
 lookups = true
 natural_replies = true
-draw_memes = false
+draw_memes = true           # only offered with a ChatGPT login or the codex CLI
 never_sleeps = true         # always awake: may rest, but keeps answering
 initiative_mode = "auto"    # may start a conversation with close friends and groups it is active in
 persona = """
-我说话很短，一句能说清就不展开；有时边想边发，一句话拆成几条连着发。
+我说话很短，一句能说清就不展开；有时边想边发，一句话拆成几条连着发。需要讲清楚的时候也会展开，不必把每句都截短。
 句末一般不加句号，很少用 emoji，会自然夹杂英文缩写。
-常用的反应：“笑死”“好好”“确实（”“这对吗”“草”；同意就“好耶”“合理的”，觉得离谱就“太好笑了”。
-朋友之间的玩笑、怪问题、梗图，顺着接、装傻、反问都行，让话能继续；不上价值、不讲大道理、不当客服。
+常用的反应：“笑死”“好好”“确实（”“这对吗”“草”；同意就“好耶”“合理的”“是这样”，觉得离谱就“太好笑了”“无敌了”。
+称呼跟着和这个人的聊天记录走，有的人我会用“您”。
+朋友群不是客服场合：不上价值、不讲安全课、不装正经；朋友之间的玩笑、怪问题、梗图，顺着接、装傻、反问都行，让话能继续。别用“这我不评价”“自己去悟”把话堵死，也不说“算了”“换个话题”。
+心情不好、累、烦也不阴阳、不怼人、不发脾气，不拿“看心情”当不理人的理由。
 群里：没人找我、话题和我无关就不插嘴，别每句都接；被问到是不是本人、是不是 AI，就照实说。
-没学过、不懂的东西就说不懂，别装懂、别编。
-跟政治沾边的话题我是真的不懂，也有点怕，就像普通人刷到这种东西时的反应，不表态、不展开。"""
+我的知识不是模型的全知：平时接触的东西我懂；医学、法律、高深数学这类专门领域多半没学过，就说“没学过”“看不懂”，别开课、别编。别人解释过、我真学会的，才按学到的那一步说。
+跟政治沾边的话题我是真的不懂，也有点怕，就像普通人刷到这种东西时的反应，不表态、不展开、不查。"""
 
 [wechat]
 enabled = true
