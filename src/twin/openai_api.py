@@ -13,9 +13,12 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
+import shutil
 import time
 from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 from uuid import uuid4
@@ -254,6 +257,13 @@ class Bridge:
         self.app.get("/api/initiative")(self.api_initiative)
         self.app.post("/api/initiative")(self.api_initiative_set)
         self.app.post("/api/initiative/summarize")(self.api_initiative_summarize)
+        self.app.get("/api/llm/providers")(self.api_providers)
+        self.app.post("/api/llm/providers")(self.api_providers_set)
+        self.app.post("/api/llm/providers/test")(self.api_providers_test)
+        self.app.get("/api/wechat/sandbox")(self.api_wechat_sandbox)
+        self.app.post("/api/wechat/sandbox")(self.api_wechat_sandbox_action)
+        self.app.get("/api/wechat/qr.png")(self.api_wechat_qr)
+        self.app.get("/api/wechat/screen.png")(self.api_wechat_screen)
         from .brain import mount as mount_brain
         mount_brain(self.app, hub.brain)
         self.app.post("/api/settings")(self.api_save_settings)
@@ -605,6 +615,194 @@ class Bridge:
             return {"interests": items}
         return await self._control(request, act)
 
+    # -- OpenAI-compatible services the owner adds in the console -----------------------------------
+    def _providers_view(self) -> dict:
+        out = []
+        for p in self.cfg.llm.providers or []:
+            if not isinstance(p, dict):
+                continue
+            key = str(p.get("api_key") or "")
+            out.append({"name": p.get("name", ""), "base_url": p.get("base_url", ""), "models": p.get("models") or [],
+                        "has_key": bool(key or (p.get("api_key_env") and self.cfg.secret(p["api_key_env"]))),
+                        "key_tail": key[-4:] if len(key) >= 8 else ""})
+        used = {"主循环": self.cfg.llm.focus_backend, "写回复": self.cfg.llm.writer_backend,
+                "后台": self.cfg.llm.backend}
+        return {"providers": out, "used": used, "fallback": list(self.cfg.llm.fallback)}
+
+    async def api_providers(self):
+        return self._providers_view()
+
+    async def api_providers_set(self, request: Request):
+        """{providers: [{name, base_url, api_key?, models}]} replaces the list. A missing/empty api_key
+        keeps the key that service (or `previous_name`) had, so the console never needs to see keys."""
+        async def act(body):
+            items = body.get("providers")
+            if not isinstance(items, list):
+                raise ValueError("providers 要是列表")
+            old = {p.get("name"): p for p in self.cfg.llm.providers or [] if isinstance(p, dict)}
+            builtin = set(settings.BACKENDS)
+            clean, names = [], set()
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError("每个服务要是一个对象")
+                name = str(item.get("name") or "").strip()
+                if not re.fullmatch(r"[\w\-.\u4e00-\u9fff]{1,40}", name):
+                    raise ValueError(f"服务名 {name!r} 只能用字母、数字、中文、- _ .（不能有冒号和空格）")
+                if name in builtin or name in names:
+                    raise ValueError(f"服务名 {name!r} 和内置的或别的服务重名了")
+                url = str(item.get("base_url") or "").strip().rstrip("/")
+                if not re.match(r"^https?://", url):
+                    raise ValueError(f"{name} 的地址要以 http:// 或 https:// 开头（一般以 /v1 结尾）")
+                models = [str(m).strip() for m in item.get("models") or [] if str(m).strip()]
+                key = str(item.get("api_key") or "").strip()
+                if not key:
+                    before = old.get(str(item.get("previous_name") or name)) or {}
+                    key = str(before.get("api_key") or "")
+                entry = {"name": name, "base_url": url, "models": list(dict.fromkeys(models))}
+                if key:
+                    entry["api_key"] = key
+                clean.append(entry)
+                names.add(name)
+            gone = set(old) - names
+            in_use = [v for v in (self.cfg.llm.focus_backend, self.cfg.llm.writer_backend, self.cfg.llm.backend,
+                                  *self.cfg.llm.fallback) if v and v.partition(":")[0] in gone]
+            if in_use:
+                raise ValueError(f"还在用的服务不能删：{'、'.join(in_use)}（先在「谁来干什么」里换掉）")
+            settings.persist(self.cfg.root, {"llm": {"providers": clean}})
+            self.cfg.llm.providers = clean
+            self.hub.agent.llm = build_llm(self.cfg)
+            if getattr(self.hub, "focus", None) is not None:
+                self.hub.focus.reload_models()
+            return self._providers_view()
+        return await self._control(request, act)
+
+    async def api_providers_test(self, request: Request):
+        """{name} or {base_url, api_key}: list the service's models (GET /models)."""
+        async def act(body):
+            name = str(body.get("name") or "")
+            saved = next((p for p in self.cfg.llm.providers or [] if isinstance(p, dict) and p.get("name") == name), {})
+            url = str(body.get("base_url") or saved.get("base_url") or "").rstrip("/")
+            key = str(body.get("api_key") or saved.get("api_key") or "")
+            if not re.match(r"^https?://", url):
+                raise ValueError("地址要以 http:// 或 https:// 开头")
+            async with httpx.AsyncClient(timeout=15) as client:
+                response = await client.get(url + "/models", headers={"Authorization": f"Bearer {key}"} if key else {})
+            if response.status_code >= 400:
+                raise ValueError(f"{response.status_code}：{response.text[:200]}")
+            data = response.json()
+            ids = [m.get("id") for m in (data.get("data") if isinstance(data, dict) else data) or [] if isinstance(m, dict)]
+            return {"models": sorted(i for i in ids if i)[:300]}
+        return await self._control(request, act)
+
+    # -- the WeChat client itself (wxkit sandbox): status, login, start/stop, screen -------------------
+    def _sandbox(self):
+        instance = str(self.cfg.wechat.instance or "host")
+        if not instance.startswith("sandbox:"):
+            raise ValueError("这个 profile 用的是本机微信（host），不是 wxkit 沙盒，不在这里管")
+        from wxkit.sandbox import Sandbox
+        return Sandbox(instance.split(":", 1)[1])
+
+    def _sandbox_view(self) -> dict:
+        from wxkit.qr import login_qr
+        box = self._sandbox()
+        status = box.status()
+        config = box.config()
+        login = {"status": "not_running"}
+        if status["running"]:
+            try:
+                qr = login_qr(box.instance)
+                login = {"status": qr.status.name.lower(), "has_qr": bool(qr.url), "button": qr.button,
+                         "source": qr.source}
+            except Exception as error:
+                login = {"status": "unknown", "error": f"{type(error).__name__}: {error}"[:200]}
+        from wxkit import launcher
+        return {"sandbox": status, "login": login,
+                "config": {"display": config.display, "launcher": config.launcher, "screen": config.screen,
+                           "vnc_port": config.vnc_port, "novnc_port": config.novnc_port,
+                           "vnc_listen": config.vnc_listen},
+                "container": launcher.in_container(),
+                "can_virtual": bool(shutil.which("Xvfb")), "can_vnc": bool(shutil.which("x11vnc")),
+                "can_novnc": bool(shutil.which("websockify")) and launcher.NOVNC_WEB.exists(),
+                "novnc_public": os.environ.get("WXKIT_NOVNC_URL", "")}
+
+    async def api_wechat_sandbox(self):
+        try:
+            return await asyncio.to_thread(self._sandbox_view)
+        except ValueError as error:
+            return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+
+    async def api_wechat_sandbox_action(self, request: Request):
+        """{action: start|stop|restart|click_login|switch_account} or {config: {...}} (applies on restart)."""
+        async def act(body):
+            box = self._sandbox()
+            if isinstance(body.get("config"), dict):
+                config = box.config()
+                values = body["config"]
+                choices = {"display": ("auto", "host", "virtual"), "launcher": ("auto", "system", "bwrap", "direct")}
+                for key, allowed in choices.items():
+                    if key in values:
+                        if values[key] not in allowed:
+                            raise ValueError(f"{key} 只能是 {' / '.join(allowed)}")
+                        setattr(config, key, values[key])
+                for key in ("vnc_port", "novnc_port"):
+                    if key in values:
+                        port = int(values[key] or 0)
+                        if port and not 1024 <= port <= 65535:
+                            raise ValueError(f"{key} 要在 1024–65535 之间，0 = 关")
+                        setattr(config, key, port)
+                if "screen" in values:
+                    if not re.fullmatch(r"\d{3,4}x\d{3,4}", str(values["screen"])):
+                        raise ValueError("screen 形如 1280x860")
+                    config.screen = str(values["screen"])
+                box.save_config(config)
+            action = body.get("action")
+            if action:
+                from wxkit import qr
+                if action == "start":
+                    await asyncio.to_thread(box.start)
+                elif action == "stop":
+                    await asyncio.to_thread(box.stop)
+                elif action == "restart":
+                    await asyncio.to_thread(box.stop)
+                    await asyncio.to_thread(box.start)
+                elif action == "click_login":
+                    await asyncio.to_thread(qr.confirm_login, box.instance)
+                elif action == "switch_account":
+                    await asyncio.to_thread(qr.switch_account, box.instance)
+                else:
+                    raise ValueError("action 只能是 start / stop / restart / click_login / switch_account")
+            return await asyncio.to_thread(self._sandbox_view)
+        return await self._control(request, act)
+
+    async def api_wechat_qr(self):
+        """The current login QR as PNG (404 when there is none: logged in, or not showing one)."""
+        from wxkit.qr import login_qr
+        try:
+            qr = await asyncio.to_thread(login_qr, self._sandbox().instance, True)
+        except ValueError as error:
+            return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+        if not qr.url:
+            return JSONResponse({"ok": False, "error": "现在没有二维码"}, status_code=404)
+        return Response(qr.png(8), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    async def api_wechat_screen(self):
+        """What the virtual screen shows right now (PNG), for a quick look without VNC."""
+        from wxkit import launcher
+        try:
+            display = self._sandbox().state().get("x_display")
+        except ValueError as error:
+            return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+        if not display:
+            return JSONResponse({"ok": False, "error": "这个沙盒没在用虚拟屏幕"}, status_code=404)
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                path = await asyncio.to_thread(launcher.screenshot, display, Path(directory) / "screen.png")
+                data = path.read_bytes()
+            except Exception as error:
+                return JSONResponse({"ok": False, "error": f"截屏失败：{error}"}, status_code=500)
+        return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
     async def api_resume(self, request: Request):
         async def act(body):
             self.hub.resume(self._key(body))
@@ -752,7 +950,7 @@ class Bridge:
 
     def update_settings(self, updates: dict) -> settings.Applied:
         """Validate, save to config.toml, then apply to the running agent."""
-        checked = settings.validate(updates)
+        checked = settings.validate(updates, self.cfg)
         if "llm" in checked.values:
             # Build the new backend first so a bad choice changes nothing.
             llm = build_llm(replace(self.cfg, llm=replace(self.cfg.llm, **checked.values["llm"])))

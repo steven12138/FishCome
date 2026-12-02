@@ -54,7 +54,19 @@ def _flash(cfg, fallback):
     from ..llm import _backend
     deepseek = (_backend(cfg, "deepseek", cfg.llm.deepseek_model or "deepseek-flash", "none")
                 if cfg.secret("DEEPSEEK_API_KEY") else None)
-    if getattr(cfg.llm, "focus_backend", "deepseek") == "codex_http":
+    choice = str(getattr(cfg.llm, "focus_backend", "deepseek") or "deepseek")
+    if choice not in ("deepseek", "codex_http"):
+        # Another service (one the owner added, or "deepseek:<model>"): DeepSeek stays behind it.
+        try:
+            primary = _backend(cfg, choice, "", cfg.llm.focus_effort)
+        except Exception as error:
+            log.warning("focus_backend=%s unusable (%s); using deepseek", choice, error)
+            return deepseek or fallback
+        if deepseek is None or primary.name == deepseek.name:
+            return primary
+        from ..llm.fallback import FallbackLLM
+        return FallbackLLM([primary, deepseek])
+    if choice == "codex_http":
         from ..llm import codex_http
         if codex_http.available():
             codex = _backend(cfg, "codex_http", cfg.llm.focus_model or cfg.llm.model or "gpt-5.6-luna",
@@ -72,6 +84,17 @@ def _writer(cfg, mind):
     when thinking runs on the subscription; "codex_http" writes on the subscription even when
     thinking runs on DeepSeek; "" (or no key / no login) = the same model as thinking."""
     choice = getattr(cfg.llm, "writer_backend", "")
+    if choice and choice not in ("deepseek", "codex_http"):
+        from ..llm import _backend
+        from ..llm.fallback import FallbackLLM
+        try:
+            primary = _backend(cfg, choice, "", "none")
+        except Exception as error:
+            log.warning("writer_backend=%s unusable (%s); writing with the main loop's model", choice, error)
+            return getattr(mind, "llm", mind)
+        inner = getattr(mind, "llm", mind)
+        backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != primary.name]
+        return FallbackLLM([primary, *backends]) if backends else primary
     if choice == "codex_http":
         from ..llm import codex_http, _backend
         if codex_http.available():

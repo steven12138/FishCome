@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -40,46 +40,66 @@ class Field:
 
 @dataclass(frozen=True)
 class Section:
-    id: str
+    id: str                      # unique per block in the form
     title: str
     fields: tuple[Field, ...]
     help: str = ""
     wide: bool = False
+    page: str = "advanced"       # which tab of the settings page
+    target: str = ""             # config section written to (default: id)
+
+    @property
+    def section(self) -> str:
+        return self.target or self.id
+
+
+PAGES = (("basic", "基本"), ("models", "模型与 API"), ("talk", "说话与节奏"), ("wechat", "微信"),
+         ("tools", "能力与工具"), ("initiative", "主动与兴趣"), ("advanced", "旧引擎与高级"))
 
 
 SCHEMA: tuple[Section, ...] = (
-    Section("agent", "Agent", (
+    Section("agent_identity", "身份", (
         Field("dry_run", "bool", "预览模式（只生成预览，你批准后才发送）"),
         Field("owner_name", "str", "本人称呼", "群里别人怎么叫你；用于判断是不是在叫你"),
         Field("owner_ids", "lines", "主人账号（wxid，一行一个）", "这些账号的指令优先执行；私聊和群里都认。"),
         Field("owner_names", "lines", "主人昵称（一行一个）", "显示名会变，优先用 wxid；填群昵称也能认。"),
-        Field("takeover_minutes", "float", "其他通道默认接管时长（分钟）", "会话可在接管时钟里单独设置。", min=0, max=1440),
-        Field("context_messages", "int", "上下文消息数", "", min=4, max=200),
-        Field("exemplars", "int", "检索示例数", "每轮给模型看几段你过去的真实回复", min=0, max=30),
         Field("self_identity", "str", "agent 自己是谁", "比如 大肥鱼；留空 = 以本人称呼的身份说话。"),
         Field("persona", "text", "人设（persona）", "描述角色口吻，也可以补充账号本人的表达习惯。"),
+        Field("never_sleeps", "bool", "不睡觉（一直醒着）", "生活活动不会选 sleep；可以 rest 短暂休息（不主动玩/浏览，但照回消息）；作息按北京时间。"),
+    ), page="basic", target="agent"),
+    Section("agent_talk", "说话", (
+        Field("natural_replies", "bool", "聊天中多接一句", "私聊和正在聊的群话题放宽发言门槛。"),
+        Field("humanize", "bool", "去 AI 腔", "写回复时在提示词里带上聊天去 AI 味规则（翻译腔套话、总结升华、造词…）；只提醒，不检查、不改写。"),
+        Field("context_messages", "int", "上下文消息数", "", min=4, max=200),
+        Field("exemplars", "int", "检索示例数", "每轮给模型看几段你过去的真实回复", min=0, max=30),
+    ), page="talk", target="agent"),
+    Section("agent_tools", "能力", (
         Field("web_access", "bool", "允许联网查资料", "微信里有人请它查资料时可以联网。配置了 DeepSeek 密钥时优先用 DeepSeek 搜索。"),
         Field("python_tools", "bool", "启用沙盒 Python", "执行小段计算程序。自带 sympy、numpy、scipy、pandas、matplotlib、networkx 等，缺的包它可以自己装（只装现成 wheel）。"),
         Field("python_network", "bool", "沙盒 Python 可以联网", "代码能上外网（下载数据、调公开 API）。跑在单独的网络空间里，碰不到这台机器上的本地服务（桥、控制台、浏览器容器）；需要装 passt（pasta），没装时始终断网。"),
         Field("draw_memes", "bool", "偶尔画图玩梗", "使用本机 Codex 的 ChatGPT 登录。画过的图会存进表情包库，之后可以按心情复用。默认每天不限张数，只有 10 秒防抖和并发保护。"),
-        Field("never_sleeps", "bool", "不睡觉（一直醒着）", "生活活动不会选 sleep；可以 rest 短暂休息（不主动玩/浏览，但照回消息）；作息按北京时间。"),
         Field("draw_cooldown_minutes", "float", "画图冷却（分钟）", "两次画图之间至少等多久；默认 0，不冷却；只保留 10 秒防抖。", min=0, max=1440),
         Field("draw_daily_limit", "int", "每天最多几张", "每 24 小时最多生成几张；0 = 不限，默认不限。", min=0, max=1000),
         Field("draw_retry_seconds", "float", "防抖等待（秒）", "刚画过/刚失败时，至少等多久再试；默认 10 秒。", min=0, max=600),
-        Field("natural_replies", "bool", "聊天中多接一句", "私聊和正在聊的群话题放宽发言门槛。"),
+    ), page="tools", target="agent"),
+    Section("agent_initiative", "主动开话题", (
         Field("initiative_mode", "select", "主动开话题", "auto：它自己挑（私聊熟人，加上它最近发过言、已经安静下来的群）；"
               "list：只在下面名单里的聊天；off：不主动找任何人。别人找它照常回。也可以在控制台「主动」页逐个勾选。",
               options=("auto", "list", "off")),
         Field("initiative_chats", "lines", "允许主动开话题的聊天（一行一个，list 模式用）",
               "wxid / xxx@chatroom，或者群名、好友备注/昵称。"),
-        Field("humanize", "bool", "去 AI 腔", "写回复时在提示词里带上聊天去 AI 味规则（翻译腔套话、总结升华、造词…）；只提醒，不检查、不改写。"),
+    ), page="initiative", target="agent"),
+    Section("agent_takeover", "接管", (
+        Field("takeover_minutes", "float", "其他通道默认接管时长（分钟）", "会话可在接管时钟里单独设置。", min=0, max=1440),
+    ), page="wechat", target="agent"),
+    Section("agent_legacy", "回复引擎", (
         Field("loop", "select", "回复引擎", "focus：单一主循环（一个人同时看所有聊天）；留空：旧的每聊天一个会话。改完需重启桥。",
               options=("focus", ""), restart=True),
         Field("core_loop", "bool", "旧引擎：工具式单回合", "只在回复引擎留空时有用。", restart=True),
         Field("lookups", "bool", "旧引擎：决定前先查记录", "只在回复引擎留空时有用。"),
         Field("self_review", "bool", "旧引擎：发前自审", "只在回复引擎留空时有用。"),
         Field("voice_pass", "bool", "旧引擎：按本人原话改写措辞", "只在回复引擎留空时有用。"),
-    )),
+    ), page="advanced", target="agent"),
     Section("wechat", "微信", (
         Field("source", "select", "微信收件方式", "notifications 读取桌面通知并生成草稿",
               options=("native", "notifications"), restart=True),
@@ -125,29 +145,29 @@ SCHEMA: tuple[Section, ...] = (
         Field("window", "int", "参考最近几条群消息", "", min=4, max=200),
         Field("cooldown_minutes", "float", "agent 发言后冷却（分钟）", "", min=0, max=240),
     )),
-    Section("llm", "模型", (
-        Field("backend", "select", "模型服务", "DeepSeek 用 DEEPSEEK_API_KEY。Codex OAuth 用本机的 ChatGPT 登录。", options=tuple(BACKENDS)),
-        Field("focus_backend", "select", "主循环模型（思考+工具）",
-              "codex_http：用本机 Codex 的 ChatGPT 登录走订阅（不额外花钱），出错/额度用完自动切回 DeepSeek；deepseek：按量付费 API。保存后下一次调用就换，不用重启。",
-              options=("deepseek", "codex_http")),
-        Field("focus_model", "str", "主循环 GPT 模型", "主循环或写回复走 codex_http 时用的模型；留空用 gpt-5.6-luna。"),
-        Field("focus_effort", "select", "GPT 思考强度", "只用于主循环的 GPT 思考。",
-              options=("low", "medium", "high")),
-        Field("writer_backend", "select", "写回复（说出口的话）",
-              "deepseek：DeepSeek 写（语气更像人）；codex_http：GPT 订阅写；留空：和主循环同一个模型。保存后立即生效。",
-              options=("", "deepseek", "codex_http")),
-        Field("draw_model", "str", "画图模型（GPT 订阅）", "draw_meme 用的模型；留空用主循环 GPT 模型。"),
+    Section("llm", "谁来干什么", (
+        Field("focus_backend", "model", "主循环（思考、工具、读网页、记忆）",
+              "codex_http：ChatGPT 订阅（不额外花钱，出错自动切回 DeepSeek）；deepseek：按量付费；也可以选你在上面加的服务。保存后下一次调用就换。"),
+        Field("writer_backend", "model", "写回复（说出口的话）", "留空 = 和主循环同一个。"),
+        Field("backend", "model", "后台（日常活动、主动找人、空闲探索、看图）"),
+        Field("fallback", "lines", "后台的备用（一行一个）",
+              "后台出错（余额不足、密钥失效、超时）时依次换用，写法同上，比如 deepseek:deepseek-flash 或 我的服务:模型名"),
+    ), page="models"),
+    Section("llm_models", "内置服务的模型", (
         Field("deepseek_model", "str", "DeepSeek 模型", "V4.1 Flash 填 deepseek-flash。"),
-        Field("codex_model", "str", "Codex OAuth 模型", "留空用 Codex CLI 默认模型，也可填账号支持的模型 ID。"),
-        Field("model", "str", "其他后端模型名", "留空用对应后端默认值。"),
-        Field("base_url", "str", "base_url", "openai_compat 用"),
-        Field("api_key_env", "str", "密钥环境变量名", "密钥本身写在 .env，不在这里"),
+        Field("focus_model", "str", "ChatGPT 订阅模型", "主循环或写回复走 codex_http 时用；留空用 gpt-5.6-luna。"),
+        Field("focus_effort", "select", "GPT 思考强度", "只用于主循环的 GPT 思考。", options=("low", "medium", "high")),
+        Field("draw_model", "str", "画图模型（GPT 订阅）", "留空用上面的订阅模型。"),
+    ), page="models", target="llm"),
+    Section("llm_advanced", "模型（旧字段）", (
+        Field("codex_model", "str", "Codex OAuth 模型", "留空用 Codex CLI 默认模型。"),
+        Field("model", "str", "后台模型名（旧）", "后台选内置的 codex_cli / claude_cli 等时用。"),
+        Field("base_url", "str", "openai_compat base_url（旧）", "建议改用「模型与 API」里的服务列表。"),
+        Field("api_key_env", "str", "openai_compat 密钥环境变量名（旧）"),
         Field("effort", "str", "effort / reasoning", "如 none、low、medium、high"),
         Field("max_tokens", "int", "max_tokens", "", min=64, max=64000),
         Field("timeout", "float", "超时（秒）", "", min=5, max=600),
-        Field("fallback", "lines", "备用后端（一行一个）",
-              "主后端出错（余额不足、密钥失效、超时）时依次尝试，如 codex_cli:gpt-5.6-luna、claude_cli；冒号后是模型名"),
-    )),
+    ), page="advanced", target="llm"),
     Section("rhythm", "节奏（秒）", tuple(
         Field(key, "float", label, help, min=0, max=3600) for key, label, help in (
             ("quiet", "安静多久算说完", "对方停下多少秒后开始处理"),
@@ -181,6 +201,10 @@ SCHEMA: tuple[Section, ...] = (
     )),
 )
 
+_PAGE_OF = {"wechat": "wechat", "telegram": "initiative", "mind": "talk", "groups": "talk",
+            "rhythm": "talk", "exploration": "initiative"}
+SCHEMA = tuple(replace(sec, page=_PAGE_OF[sec.id]) if sec.id in _PAGE_OF else sec for sec in SCHEMA)
+
 LIVE_SECTIONS = {"agent": "agent", "wechat": "wechat", "groups": "groups", "llm": "llm",
                  "exploration": "exploration", "mind": "mind", "telegram": "telegram"}
 
@@ -201,25 +225,54 @@ def describe(cfg: Config) -> dict:
         fields = []
         for f in section.fields:
             item = {"key": f.key, "kind": f.kind, "label": f.label, "help": f.help,
-                    "value": _current(cfg, section.id, f.key), "restart": f.restart}
+                    "value": _current(cfg, section.section, f.key), "restart": f.restart}
             if f.options:
                 item["options"] = list(f.options)
-            if section.id == "llm" and f.key == "backend":
-                item["option_labels"] = BACKEND_LABELS
+            if f.kind == "model":
+                choices = model_choices(cfg, allow_same=f.key == "writer_backend")
+                item["options"] = [value for value, _ in choices]
+                item["option_labels"] = dict(choices)
             if f.min is not None:
                 item["min"] = f.min
             if f.max is not None:
                 item["max"] = f.max
             fields.append(item)
         sections.append({"id": section.id, "title": section.title, "help": section.help,
-                         "wide": section.wide, "fields": fields})
+                         "wide": section.wide, "fields": fields, "page": section.page,
+                         "target": section.section})
     llm = cfg.llm
     needed = {"deepseek": "DEEPSEEK_API_KEY", "openai_compat": llm.api_key_env,
               "anthropic": "ANTHROPIC_API_KEY"}.get(llm.backend)
-    return {"sections": sections, "secrets": {"llm": bool(cfg.secret(needed)) if needed else None}}
+    return {"sections": sections, "pages": [{"id": i, "title": t} for i, t in PAGES],
+            "secrets": {"llm": bool(cfg.secret(needed)) if needed else None}}
 
 
-def _coerce(f: Field, raw: Any) -> Any:
+def backend_names(cfg: Config | None) -> list[str]:
+    from .llm import provider_names
+    return BACKENDS + (provider_names(cfg) if cfg is not None else [])
+
+
+def model_choices(cfg: Config, allow_same: bool = False) -> list[tuple[str, str]]:
+    """What a model role can be set to: the built-in services, then every model of every provider
+    the owner added (as "provider:model")."""
+    out = [("", "同主循环")] if allow_same else []
+    out += [("deepseek", "DeepSeek API"), ("codex_http", "ChatGPT 订阅（Codex 登录）")]
+    for p in getattr(cfg.llm, "providers", None) or []:
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        models = [m for m in p.get("models") or [] if m]
+        if not models:
+            out.append((p["name"], f"{p['name']}（没填模型）"))
+        out += [(f"{p['name']}:{m}", f"{p['name']} · {m}") for m in models]
+    out += [(b, BACKEND_LABELS.get(b, b)) for b in BACKENDS if b not in ("deepseek", "codex_http")]
+    current = [cfg.llm.focus_backend, cfg.llm.writer_backend, cfg.llm.backend]
+    for value in current:         # whatever is set now stays selectable, even if it's unusual
+        if value and value not in dict(out):
+            out.append((value, value))
+    return out
+
+
+def _coerce(f: Field, raw: Any, backends: list[str] | None = None) -> Any:
     label = f.label
     if f.kind == "bool":
         if isinstance(raw, bool):
@@ -245,12 +298,18 @@ def _coerce(f: Field, raw: Any) -> Any:
         if not isinstance(items, list):
             raise ValueError(f"{label} 需要是列表")
         values = [str(item).strip() for item in items if str(item).strip()]
-        if f.key == "fallback" and (bad := [v for v in values if v.partition(":")[0] not in BACKENDS]):
+        if f.key == "fallback" and (bad := [v for v in values if v.partition(":")[0] not in (backends or BACKENDS)]):
             raise ValueError(f"{label} 里不认识的后端：{'、'.join(bad)}")
         return values
     if not isinstance(raw, str):
         raise ValueError(f"{label} 需要是文字")
     value = raw if f.kind == "text" else raw.strip()
+    if f.kind == "model":
+        if value == "" and f.key == "writer_backend":
+            return value
+        if value.partition(":")[0] not in (backends or BACKENDS):
+            raise ValueError(f"{label}：不认识的服务 {value.partition(':')[0]!r}（先在「模型与 API」里加上）")
+        return value
     if f.kind == "select" and value not in f.options:
         raise ValueError(f"{label} 只能是 {' / '.join(f.options)}")
     if f.key == "owner_name" and not value:
@@ -265,26 +324,35 @@ class Applied:
     restart: list[str] = field(default_factory=list)
 
 
-def validate(updates: dict) -> Applied:
-    """Coerce `{section: {key: value}}`; unknown sections/keys are errors."""
+def validate(updates: dict, cfg: Config | None = None) -> Applied:
+    """Coerce `{section: {key: value}}` — section is a form block id or a config section
+    (agent, llm, …); values come back keyed by config section. Unknown keys are errors."""
     if not isinstance(updates, dict):
         raise ValueError("settings must be an object")
-    known = {s.id: {f.key: f for f in s.fields} for s in SCHEMA}
+    by_block = {s.id: s for s in SCHEMA}
+    by_target: dict[str, dict[str, Field]] = {}
+    for sec in SCHEMA:
+        for f in sec.fields:
+            by_target.setdefault(sec.section, {})[f.key] = f
+    backends = backend_names(cfg)
     result = Applied()
     for section, values in updates.items():
-        if section not in known or not isinstance(values, dict):
+        if not isinstance(values, dict):
+            raise ValueError(f"unknown settings section {section!r}")
+        target = by_block[section].section if section in by_block else section
+        if target not in by_target:
             raise ValueError(f"unknown settings section {section!r}")
         for key, raw in values.items():
-            if key not in known[section]:
+            if key not in by_target[target]:
                 raise ValueError(f"unknown setting {section}.{key}")
-            result.values.setdefault(section, {})[key] = _coerce(known[section][key], raw)
+            result.values.setdefault(target, {})[key] = _coerce(by_target[target][key], raw, backends)
     return result
 
 
 def apply(cfg: Config, updates: dict) -> Applied:
     """Validate and write onto the live config. Raises ValueError, changing nothing, on bad input."""
-    result = validate(updates)
-    restart_keys = {(s.id, f.key) for s in SCHEMA for f in s.fields if f.restart}
+    result = validate(updates, cfg)
+    restart_keys = {(s.section, f.key) for s in SCHEMA for f in s.fields if f.restart}
     for section, values in result.values.items():
         for key, value in values.items():
             if _current(cfg, section, key) == value:

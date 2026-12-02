@@ -1,0 +1,59 @@
+# Twin + its own WeChat client in one Debian container: WeChat 4.1.13.29 on a virtual screen (Xvfb),
+# watched/used over noVNC, driven by wxkit, answered by the Twin bridge.
+#
+#   scripts/pack-wechat.sh                       # once, on a machine with the verified client → dist/
+#   podman build -f deploy/Containerfile -t twin:latest .
+#   (or: cd deploy && podman compose up -d   — see deploy/README.md)
+#
+# The bridge reads WeChat's process (/proc, memory, open files) and drives it with gdb, so they must
+# share a PID namespace: one container. The browser and search containers join its network namespace.
+FROM docker.io/library/debian:bookworm-slim
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG WECHAT_ARCHIVE=dist/wechat-universal-4.1.13.29-x86_64.tar.zst
+
+# Virtual screen + VNC, the debugger wxkit drives WeChat with, QR tools, CJK fonts, and the
+# libraries the client links against (what it doesn't bundle itself).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl zstd xz-utils tini procps psmisc \
+        dbus dbus-x11 xvfb x11vnc novnc websockify openbox x11-utils imagemagick \
+        gdb binutils qrencode zbar-tools \
+        fonts-noto-cjk fonts-noto-color-emoji fontconfig \
+        libnss3 libnspr4 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-icccm4 libxcb-image0 \
+        libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-randr0 libxcb-shape0 \
+        libxcb-xfixes0 libxcb-cursor0 libxcb-shm0 libxcb-sync1 libxcb-glx0 libxcb-util1 libx11-6 libx11-xcb1 \
+        libxext6 libxrender1 libxi6 libxfixes3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libxss1 \
+        libxshmfence1 libxkbfile1 libsm6 libice6 libgbm1 libdrm2 libegl1 libgl1 libgles2 libopengl0 \
+        libasound2 libpulse0 libpango-1.0-0 libpangocairo-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
+        libgtk-3-0 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcups2 libdbus-1-3 libglib2.0-0 \
+        libfontconfig1 libfreetype6 libharfbuzz0b libexpat1 libuuid1 libbz2-1.0 libsqlite3-0 libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# The verified client and its two fixups. No bubblewrap in here (the container is the sandbox), so
+# the fixups go where the client looks for them.
+COPY ${WECHAT_ARCHIVE} /tmp/wechat.tar.zst
+RUN tar --zstd -C / -xf /tmp/wechat.tar.zst && rm /tmp/wechat.tar.zst \
+    && mkdir -p /usr/lib/license \
+    && cp /usr/lib/wechat-universal/usr/lib/license/libuosdevicea.so /usr/lib/license/ \
+    && cp /usr/lib/wechat-universal/etc/lsb-release /etc/lsb-release \
+    && test -x /opt/wechat-universal/wechat
+
+# Python app (uv-managed interpreter: the project needs ≥3.12, bookworm ships 3.11).
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project --python 3.13
+COPY src ./src
+COPY profiles/sandbox-agent/config.default.toml profiles/sandbox-agent/seed.json ./profiles/sandbox-agent/
+COPY profiles/sandbox-agent/references ./profiles/sandbox-agent/references
+COPY browser/searxng ./browser/searxng
+COPY deploy/entrypoint.sh /usr/local/bin/twin-entrypoint
+RUN uv sync --frozen --no-dev --python 3.13 && chmod +x /usr/local/bin/twin-entrypoint
+
+ENV WXKIT_CONTAINER=1 WXKIT_HOME=/data/wxkit TWIN_PROFILE_DIR=/data/profile \
+    PATH=/app/.venv/bin:$PATH LANG=C.UTF-8 TZ=America/Chicago
+VOLUME /data
+# 8768 bridge (OpenAI-compatible + console API), 6080 noVNC, 5900 VNC
+EXPOSE 8768 6080 5900
+ENTRYPOINT ["tini", "--", "twin-entrypoint"]

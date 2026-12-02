@@ -20,3 +20,4 @@ profiles/sandbox-agent/*
 !profiles/sandbox-agent/config.default.toml
 !profiles/sandbox-agent/seed.json
 !profiles/sandbox-agent/references/
+dist/

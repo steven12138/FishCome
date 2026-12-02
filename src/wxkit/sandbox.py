@@ -1,10 +1,11 @@
 """Long-running sandboxed WeChat clients, managed apart from any bot.
 
-A sandbox is a second WeChat (own account, own data) started through the
-installed bwrap launcher (``wechat-universal``) with its own data folder, its
+A sandbox is a second WeChat (own account, own data) with its own data folder, its
 own bind list and, by default, its own D-Bus session bus (no tray icon and no
-desktop notifications leaking into the host session).  Its window shows on the
-desktop like any other client.
+desktop notifications leaking into the host session).  It starts through the AUR
+launcher, wxkit's own bubblewrap command, or directly inside a container
+(:mod:`wxkit.launcher`), and draws either on the desktop or on a private virtual
+screen (Xvfb) that can be watched and used over VNC / noVNC in a browser.
 
 ``start`` spawns a detached supervisor that owns the client for its whole
 life; bots and bridges only *attach* to it by instance name, so restarting a
@@ -43,7 +44,6 @@ from .instance import Instance, open_storage, wxkit_home
 
 log = logging.getLogger(__name__)
 
-LAUNCHER = Path("/usr/bin/wechat-universal")
 
 
 @dataclass
@@ -51,6 +51,12 @@ class SandboxConfig:
     dbus: str = "private"                         # private | host
     binds: list[str] = field(default_factory=list)  # extra host paths visible inside (same path)
     ime: str = "none"                             # none | fcitx | ibus (needs dbus=host)
+    display: str = "auto"                         # auto | host | virtual (private Xvfb)
+    launcher: str = "auto"                        # auto | system | bwrap | direct (see wxkit.launcher)
+    screen: str = "1280x860"                      # virtual screen size
+    vnc_port: int = 0                             # virtual screen over VNC (x11vnc); 0 = off
+    novnc_port: int = 0                           # ... and in the browser (noVNC); 0 = off
+    vnc_listen: str = "127.0.0.1"                 # where VNC/noVNC listen (0.0.0.0 inside a container)
 
 
 class Sandbox:
@@ -187,6 +193,9 @@ class Sandbox:
             "account": Instance.owner_of(storage) if storage else None,
             "keys": state.get("keys", {}), "share": str(self.share),
             "dbus": self.config().dbus, "started": state.get("started"),
+            "display": state.get("display"), "x_display": state.get("x_display"),
+            "launcher": state.get("launcher"), "vnc_port": state.get("vnc_port") or 0,
+            "novnc_port": state.get("novnc_port") or 0, "screen_notes": state.get("screen_notes") or [],
         }
 
     # -- control (any process) ---------------------------------------------------
@@ -258,15 +267,42 @@ class Sandbox:
                     break
                 time.sleep(0.1)
             env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.bus}"
-        def launch():
-            return subprocess.Popen(
-                [str(LAUNCHER), "--data", str(self.data), "--no-callout",
-                 "--binds-config", str(self.root / "binds.list"), "--ime", config.ime],
-                env=env, stdin=subprocess.DEVNULL, cwd=str(self.data / "home"))
+        from . import launcher as launchers
+        display = launchers.pick_display(config.display, env)
+        kind = launchers.pick_launcher(config.launcher, display)
+        screen = None
+        if display == "virtual":
+            screen = launchers.VirtualScreen(config.screen, config.vnc_port, config.novnc_port, config.vnc_listen)
+            try:
+                screen.start()
+            except Exception:
+                if bus:
+                    bus.terminate()
+                raise
+        env = launchers.environment(env, display=display, x_display=screen.display if screen else None,
+                                    ime=config.ime)
+        binds = [line for line in (self.root / "binds.list").read_text().splitlines() if line.strip()]
 
-        launcher = launch()
+        def launch():
+            argv, child_env = launchers.command(kind, data=self.data, binds=binds, env=env, display=display,
+                                                ime=config.ime, binds_config=self.root / "binds.list")
+            return subprocess.Popen(argv, env=child_env, stdin=subprocess.DEVNULL, cwd=str(self.data / "home"))
+
+        try:
+            launcher = launch()
+        except Exception:
+            if screen:
+                screen.stop()
+            if bus:
+                bus.terminate()
+            raise
         self._write_state(supervisor_pid=os.getpid(), launcher_pid=launcher.pid, started=time.time(),
-                          dbus=config.dbus, keys={}, account=None, logged_in=False)
+                          dbus=config.dbus, keys={}, account=None, logged_in=False,
+                          display=display, launcher=kind, x_display=screen.display if screen else None,
+                          vnc_port=(config.vnc_port if screen else 0), novnc_port=(config.novnc_port if screen else 0),
+                          screen_notes=screen.notes if screen else [])
+        log.info("沙盒 %s 显示：%s%s，启动方式：%s", self.name, display,
+                 f"（{screen.display}）" if screen else "", kind)
         log.info("沙盒 %s 已启动 launcher=%s", self.name, launcher.pid)
 
         stopping = threading.Event()
@@ -342,7 +378,10 @@ class Sandbox:
                     launcher.kill()
             if bus:
                 bus.terminate()
-            self._write_state(supervisor_pid=None, wechat_pid=None, logged_in=False, stopped=time.time())
+            if screen:
+                screen.stop()
+            self._write_state(supervisor_pid=None, wechat_pid=None, logged_in=False, stopped=time.time(),
+                              x_display=None)
             log.info("沙盒 %s 已停止", self.name)
         return 0
 

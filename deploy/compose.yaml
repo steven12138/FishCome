@@ -1,0 +1,87 @@
+# Twin on a server (or anywhere) with podman compose / docker compose:
+#
+#   scripts/pack-wechat.sh                  # once, where the verified WeChat is installed → dist/
+#   cd deploy && podman compose up -d --build
+#
+# Everything listens on the host's loopback only. On a server, tunnel what you need:
+#   ssh -L 3001:127.0.0.1:3001 -L 8768:127.0.0.1:8768 -L 6080:127.0.0.1:6080 server
+# then open http://localhost:3001/twin (console, 「微信」 tab for login / screen / VNC).
+#
+# twin owns the network namespace; browser, search and webui join it, so 127.0.0.1 works between
+# them exactly like on a desktop (bridge 8768, webui 3001, browser 7777, search 8080, noVNC 6080).
+name: twin
+
+services:
+  twin:
+    build:
+      context: ..
+      dockerfile: deploy/Containerfile
+    image: localhost/twin:latest
+    container_name: twin
+    restart: unless-stopped
+    init: false                       # tini is the entrypoint
+    cap_add: [SYS_PTRACE]             # wxkit drives WeChat with gdb (attach) and reads its memory
+    shm_size: 512m
+    environment:
+      TWIN_BROWSER_WS: ws://127.0.0.1:7777/twin
+      TWIN_SEARCH_URL: http://127.0.0.1:8080
+      WXKIT_VNC_PASSWORD: ${WXKIT_VNC_PASSWORD:-}     # empty: no VNC password (loopback only)
+      TZ: ${TZ:-America/Chicago}
+    volumes:
+      - twin-data:/data
+      # Secrets (DEEPSEEK_API_KEY, Telegram id=/hash=, …) in the profile's own .env:
+      - ${TWIN_ENV_FILE:-../.env}:/data/profile/.env:ro
+      # Optional: the ChatGPT-subscription backend (codex_http) needs the Codex CLI login.
+      # - ${HOME}/.codex:/root/.codex
+    ports:
+      - 127.0.0.1:8768:8768           # bridge (console API, OpenAI-compatible)
+      - 127.0.0.1:3001:3001           # console (webui service below)
+      - 127.0.0.1:6080:6080           # noVNC: WeChat's virtual screen in a browser
+      - 127.0.0.1:5900:5900           # plain VNC
+
+  browser:
+    build:
+      context: ../browser
+      args: { PLAYWRIGHT_VERSION: "1.65.1" }
+    image: localhost/twin-browser:1.65.1
+    restart: unless-stopped
+    network_mode: service:twin
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    shm_size: 256m
+    depends_on: [twin]
+
+  search:
+    image: docker.io/searxng/searxng:2026.11.12-de722ab1b
+    restart: unless-stopped
+    network_mode: service:twin
+    security_opt: [no-new-privileges]
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me-to-something-random}
+    volumes:
+      - ../browser/searxng/settings.yml:/etc/searxng/settings.yml:ro,Z
+    depends_on: [twin]
+
+  # The console: upstream Open WebUI serving the Twin fork's frontend build
+  # (build it with scripts/build-webui.sh, or point TWIN_WEBUI_BUILD at a copy).
+  webui:
+    image: ghcr.io/open-webui/open-webui:v0.13.5
+    restart: unless-stopped
+    network_mode: service:twin
+    environment:
+      PORT: "3001"
+      FRONTEND_BUILD_DIR: /twin-build
+      WEBUI_AUTH: "False"
+      WEBUI_NAME: Twin
+      ENABLE_OPENAI_API: "True"
+      OPENAI_API_BASE_URL: http://127.0.0.1:8768/v1
+      OPENAI_API_KEY: twin
+      DEFAULT_MODELS: twin
+    volumes:
+      - ${TWIN_WEBUI_BUILD:-../../../../Documents/ddd/open-webui/build}:/twin-build:ro
+      - webui-data:/app/backend/data
+    depends_on: [twin]
+
+volumes:
+  twin-data:
+  webui-data:

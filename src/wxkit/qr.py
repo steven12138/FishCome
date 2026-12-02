@@ -82,7 +82,21 @@ def memory_urls(pid: int) -> list[str]:
     return sorted(counts, key=counts.get, reverse=True)
 
 
+def virtual_display(instance: Instance) -> str:
+    """The private Xvfb a sandbox draws on, if any."""
+    if instance.is_host:
+        return ""
+    from .sandbox import Sandbox
+    return Sandbox(instance.name).state().get("x_display") or ""
+
+
 def screenshot(instance: Instance, out: Path) -> Path:
+    if display := virtual_display(instance):
+        from .launcher import screenshot as grab
+        try:
+            return grab(display, out)
+        except Exception as error:
+            raise NativeError(f"虚拟屏幕截图失败：{error}") from error
     window = instance.window()
     if not window:
         raise NativeError("找不到这个微信实例的窗口")
@@ -116,7 +130,9 @@ def login_qr(instance: Instance, use_screenshot: bool = False) -> LoginQR:
     urls = memory_urls(pid)
     if urls:
         return LoginQR(ScanStatus.Waiting, urls[0], "memory", time.time())
-    if use_screenshot:
+    # On a virtual screen a screenshot is cheap and always possible (no window manager to ask), and
+    # some client states keep only the QR token (inside a protobuf), not the URL, in memory.
+    if use_screenshot or virtual_display(instance):
         with tempfile.TemporaryDirectory() as directory:
             url = decode_image(screenshot(instance, Path(directory) / "window.png"))
         if url:

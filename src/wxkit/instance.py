@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .errors import NativeError
 
-WECHAT_EXE = Path("/opt/wechat-universal/wechat")
+WECHAT_EXE = Path(os.environ.get("WXKIT_WECHAT_DIR", "/opt/wechat-universal")) / "wechat"
 ENV_MARK = "WXKIT_INSTANCE"
 HOST_DATA_ROOT = "~/Documents/WeChat_Data/xwechat_files"
 NOTIFIER_KEYS = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "wechat-universal-notify/keys"

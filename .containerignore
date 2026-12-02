@@ -1,0 +1,17 @@
+# Build context for deploy/Containerfile: code, the shipped profile and the packed client only.
+.git
+.venv
+.env
+**/.env
+data
+profiles/*/data
+profiles/*/config.toml
+profiles/*/config.toml.bak-*
+config.toml
+config.toml.bak-*
+tests
+scripts/re
+**/__pycache__
+**/node_modules
+dist/*
+!dist/wechat-universal-*.tar.zst

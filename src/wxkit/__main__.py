@@ -2,6 +2,9 @@
 
     wxkit sandbox start|stop|status|restart [name]     manage a sandboxed client (default name: agent)
     wxkit sandbox config [name] --dbus host --bind ~/x  change its directory map / bus
+    wxkit sandbox config [name] --display virtual --vnc-port 5900 --novnc-port 6080
+                                                       headless: private Xvfb, watched over (no)VNC
+    wxkit sandbox screenshot [name] [--out a.png]      what the virtual screen shows
     wxkit login [--instance sandbox:agent] [--watch]   print the login QR in the terminal
                 [--click | --switch]               remembered account: click Log In / Switch Account
     wxkit check [--instance ...]                       process, account, keys, native objects
@@ -49,6 +52,14 @@ def cmd_sandbox(args):
         _print(box.start())
     elif args.action == "status":
         _print(box.status())
+    elif args.action == "screenshot":
+        from .launcher import screenshot
+        display = box.state().get("x_display")
+        if not display:
+            print("这个沙盒没在用虚拟屏幕（display=virtual 才有）", file=sys.stderr)
+            return 1
+        from pathlib import Path
+        print(screenshot(display, Path(args.out or f"{box.name}-screen.png")))
     elif args.action == "config":
         config = box.config()
         if args.dbus:
@@ -59,6 +70,9 @@ def cmd_sandbox(args):
             config.binds = sorted(set(config.binds) | set(args.bind))
         if args.unbind:
             config.binds = [b for b in config.binds if b not in set(args.unbind)]
+        for name in ("display", "launcher", "screen", "vnc_port", "novnc_port", "vnc_listen"):
+            if getattr(args, name) is not None:
+                setattr(config, name, getattr(args, name))
         box.save_config(config)
         _print({"config": config.__dict__, "note": "重启沙盒后生效：wxkit sandbox restart " + box.name})
     return 0
@@ -197,12 +211,20 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
 
     box = sub.add_parser("sandbox")
-    box.add_argument("action", choices=["start", "stop", "restart", "status", "config", "list", "supervise"])
+    box.add_argument("action", choices=["start", "stop", "restart", "status", "config", "list", "supervise",
+                                        "screenshot"])
     box.add_argument("name", nargs="?", default="agent")
     box.add_argument("--dbus", choices=["private", "host"])
     box.add_argument("--ime", choices=["none", "fcitx", "ibus"])
     box.add_argument("--bind", action="append", help="extra host path visible inside (same path)")
     box.add_argument("--unbind", action="append")
+    box.add_argument("--display", choices=["auto", "host", "virtual"], help="desktop window or private Xvfb")
+    box.add_argument("--launcher", choices=["auto", "system", "bwrap", "direct"])
+    box.add_argument("--screen", help="virtual screen size, e.g. 1280x860")
+    box.add_argument("--vnc-port", dest="vnc_port", type=int, help="virtual screen over VNC (0 = off)")
+    box.add_argument("--novnc-port", dest="novnc_port", type=int, help="... and noVNC in a browser (0 = off)")
+    box.add_argument("--vnc-listen", dest="vnc_listen", help="address VNC/noVNC listen on (default 127.0.0.1)")
+    box.add_argument("--out", help="screenshot: output PNG path")
 
     login = sub.add_parser("login")
     login.add_argument("--watch", action="store_true", help="keep printing new QR codes until logged in")

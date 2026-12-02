@@ -49,8 +49,28 @@ def build_llm(cfg: Config) -> LLM:
     return FallbackLLM(chain)
 
 
+def provider_names(cfg: Config) -> list[str]:
+    return [str(p["name"]) for p in getattr(cfg.llm, "providers", None) or [] if isinstance(p, dict) and p.get("name")]
+
+
+def provider(cfg: Config, name: str) -> dict | None:
+    return next((p for p in getattr(cfg.llm, "providers", None) or []
+                 if isinstance(p, dict) and p.get("name") == name), None)
+
+
 def _backend(cfg: Config, backend: str, model: str, effort: str) -> LLM:
     c = cfg.llm
+    if ":" in backend:                 # "service:model" (a role set from the console)
+        backend, _, embedded = backend.partition(":")
+        model = embedded or model
+    if (service := provider(cfg, backend)) is not None:
+        from .api_backends import OpenAICompatAPI
+        model = model or next(iter(service.get("models") or []), "")
+        key = service.get("api_key") or (cfg.secret(service["api_key_env"]) if service.get("api_key_env") else None)
+        # No reasoning_effort: not every compatible server accepts it.
+        llm = OpenAICompatAPI(str(service.get("base_url") or "").rstrip("/"), key, model, c.max_tokens, c.timeout, "")
+        llm.name = f"{backend}:{model}"
+        return llm
     workdir = cfg.data_dir / "llm-workdir"
     match backend:
         case "claude_cli":

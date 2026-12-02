@@ -55,6 +55,9 @@ class LLMConfig:
     focus_effort: str = "low"     # GPT reasoning for the planner, independent of the writer
     writer_backend: str = ""      # the words that go out: "deepseek" / "codex_http", or "" = same as focus_backend
     draw_model: str = ""          # draw_meme on the subscription; empty = focus_model
+    # OpenAI-compatible services the owner added in the console: [{name, base_url, api_key, models: [...]}].
+    # A role (backend / focus_backend / writer_backend / fallback) then names "name" or "name:model".
+    providers: list[dict] = field(default_factory=list)
 
     @property
     def selected_model(self) -> str:
@@ -241,6 +244,12 @@ def load_config(root: Path | None = None) -> Config:
     _fill(cfg.mind, raw.get("mind", {}))
     _fill(cfg.exploration, raw.get("exploration", {}))
     _fill(cfg.brain, raw.get("brain", {}))
+    # Deployment overrides (deploy/compose.yaml): where the browser and search containers are.
+    for name, section, key in (("TWIN_BROWSER_WS", cfg.exploration, "browser_ws"),
+                               ("TWIN_SEARCH_URL", cfg.exploration, "search_url"),
+                               ("TWIN_WECHAT_INSTANCE", cfg.wechat, "instance")):
+        if os.environ.get(name):
+            setattr(section, key, os.environ[name])
     cfg.rhythm = raw.get("rhythm", {})
     cfg.contacts = raw.get("contacts", {})
     return cfg
