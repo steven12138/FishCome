@@ -1133,7 +1133,7 @@ class FocusLoop:
         if proactive and (research_query or research_url):
             # Starting a conversation: nobody is waiting, so there is nothing to hold with a
             # "看到个东西，我看看" line. Read it first; open only if it turned out worth sharing.
-            return {"error": "这是你主动找人，没人在等：先把东西查完、看过原文，确定真有意思再开口；"
+            return {"error": "这是你主动找人，没人在等：先把东西查完、读到网页正文或频道帖文，确定真有意思再开口；"
                              "没意思就不发"}, False
         if research_query and "web_search" not in self.tools.allowed():
             return {"error": "当前不能联网查资料，改用已有信息或说清情况"}, False

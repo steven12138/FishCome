@@ -225,7 +225,7 @@ class Initiative:
             # Only real sends count against the day (focus.reply records them via proactive_sent).
             seen = f"\n刚看到的：{json.dumps(finding, ensure_ascii=False)[:400]}" if finding else ""
             focus.internal(f"{reason}。想想要不要主动找谁聊几句：分享刚看到/想到的、接上次没聊完的、"
-                           f"去办答应过的事，或者就是想找熟人说两句；要分享的东西先读完原文、确定有意思再发；没有想说的就不说。"
+                           f"去办答应过的事，或者就是想找熟人说两句；要分享的东西先读到网页正文或频道帖文、确定有意思再发；没有想说的就不说。"
                            f"群里开话题就像群友随手丢个东西进去，不用打招呼{seen}\n"
                            + self.people_note(candidates), None)
             self.last_thought = time.time()
