@@ -31,7 +31,8 @@ if (cfg.wechat.instance, cfg.wechat.source) != ("sandbox:agent", "native"):
 if cfg.data_dir.resolve() != profile / "data":
     raise SystemExit("小号必须使用自己的 data 目录")
 
-# Reuse only the model credential. Telegram and the main profile stay separate.
+# Reuse only the model credential here. (The Telegram news reader takes the app id/hash from the
+# project .env itself; its login session lives in the profile's data dir, separate from the main one.)
 key = "DEEPSEEK_API_KEY"
 token = cfg.secret(key) or load_env(root / ".env").get(key)
 if token:

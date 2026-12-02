@@ -59,13 +59,19 @@ SCHEMA: tuple[Section, ...] = (
         Field("self_identity", "str", "agent 自己是谁", "比如 大肥鱼；留空 = 以本人称呼的身份说话。"),
         Field("persona", "text", "人设（persona）", "描述角色口吻，也可以补充账号本人的表达习惯。"),
         Field("web_access", "bool", "允许联网查资料", "微信里有人请它查资料时可以联网。配置了 DeepSeek 密钥时优先用 DeepSeek 搜索。"),
-        Field("python_tools", "bool", "启用沙盒 Python", "执行小段计算程序。"),
+        Field("python_tools", "bool", "启用沙盒 Python", "执行小段计算程序。自带 sympy、numpy、scipy、pandas、matplotlib、networkx 等，缺的包它可以自己装（只装现成 wheel）。"),
+        Field("python_network", "bool", "沙盒 Python 可以联网", "代码能上外网（下载数据、调公开 API）。跑在单独的网络空间里，碰不到这台机器上的本地服务（桥、控制台、浏览器容器）；需要装 passt（pasta），没装时始终断网。"),
         Field("draw_memes", "bool", "偶尔画图玩梗", "使用本机 Codex 的 ChatGPT 登录。画过的图会存进表情包库，之后可以按心情复用。默认每天不限张数，只有 10 秒防抖和并发保护。"),
         Field("never_sleeps", "bool", "不睡觉（一直醒着）", "生活活动不会选 sleep；可以 rest 短暂休息（不主动玩/浏览，但照回消息）；作息按北京时间。"),
         Field("draw_cooldown_minutes", "float", "画图冷却（分钟）", "两次画图之间至少等多久；默认 0，不冷却；只保留 10 秒防抖。", min=0, max=1440),
         Field("draw_daily_limit", "int", "每天最多几张", "每 24 小时最多生成几张；0 = 不限，默认不限。", min=0, max=1000),
         Field("draw_retry_seconds", "float", "防抖等待（秒）", "刚画过/刚失败时，至少等多久再试；默认 10 秒。", min=0, max=600),
         Field("natural_replies", "bool", "聊天中多接一句", "私聊和正在聊的群话题放宽发言门槛。"),
+        Field("initiative_mode", "select", "主动开话题", "auto：它自己挑（私聊熟人，加上它最近发过言、已经安静下来的群）；"
+              "list：只在下面名单里的聊天；off：不主动找任何人。别人找它照常回。也可以在控制台「主动」页逐个勾选。",
+              options=("auto", "list", "off")),
+        Field("initiative_chats", "lines", "允许主动开话题的聊天（一行一个，list 模式用）",
+              "wxid / xxx@chatroom，或者群名、好友备注/昵称。"),
         Field("humanize", "bool", "去 AI 腔", "写回复时在提示词里带上聊天去 AI 味规则（翻译腔套话、总结升华、造词…）；只提醒，不检查、不改写。"),
         Field("loop", "select", "回复引擎", "focus：单一主循环（一个人同时看所有聊天）；留空：旧的每聊天一个会话。改完需重启桥。",
               options=("focus", ""), restart=True),
@@ -168,10 +174,15 @@ SCHEMA: tuple[Section, ...] = (
         Field("firefox_cookies", "bool", "浏览器用我 Firefox 的登录", "把你 Firefox 里的 cookie 借给 agent 的浏览器（知乎、小红书、B 站等直接是登录状态）；Firefox 里的 cookie 变了一分钟内跟上。"),
         Field("firefox_profile", "str", "Firefox profile", "留空自动选最近在用的那个；也可以填目录或 profiles.ini 里的名字。"),
     )),
+    Section("telegram", "Telegram 新闻频道", (
+        Field("news_channels", "lines", "空闲时看的频道（一行一个）",
+              "@用户名、t.me 链接、数字 id，或者频道在你 Telegram 列表里显示的名字（如 风向旗）。只读不发；"
+              "要先 uv run twin telegram-login 登录（.env 里要有 id= 和 hash=）。", restart=True),
+    )),
 )
 
 LIVE_SECTIONS = {"agent": "agent", "wechat": "wechat", "groups": "groups", "llm": "llm",
-                 "exploration": "exploration", "mind": "mind"}
+                 "exploration": "exploration", "mind": "mind", "telegram": "telegram"}
 
 
 def _target(cfg: Config, section: str):

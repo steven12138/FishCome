@@ -1,0 +1,148 @@
+"""Telegram news channels the owner follows, read-only: something to read in free time.
+
+The owner's Telegram session (`twin telegram-login`, same session file as the Telegram channel)
+polls the channels listed in `[telegram] news_channels` every few minutes and keeps their new posts
+in `news_posts`. Nothing is ever sent to Telegram. A channel can be given as @username, t.me link,
+numeric id, or its display name as it appears in the owner's chat list (e.g. "风向旗").
+
+The main loop sees unread headlines in its free moments (`FocusLoop.leisure`) and opens a post with
+the `read_news` tool; what it read becomes a finding it can share with someone later.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+log = logging.getLogger(__name__)
+
+POLL_SECONDS = 10 * 60
+KEEP_SECONDS = 4 * 86400
+FIRST_FETCH = 15          # posts per channel on first sight
+SCHEMA = """CREATE TABLE IF NOT EXISTS news_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT, post INTEGER, ts REAL, title TEXT,
+    text TEXT, link TEXT, read REAL DEFAULT 0, UNIQUE(channel, post))"""
+
+
+def ensure_schema(store):
+    store.db.execute(SCHEMA)
+
+
+def configured(cfg) -> bool:
+    return bool(getattr(cfg.telegram, "news_channels", None))
+
+
+def unread(store, limit: int = 8, since: float = 0.0) -> list[dict]:
+    ensure_schema(store)
+    rows = store.db.execute(
+        "SELECT id, title, ts, text FROM news_posts WHERE read = 0 AND ts > ? ORDER BY ts DESC LIMIT ?",
+        (since or time.time() - 2 * 86400, limit)).fetchall()
+    return [{"id": i, "channel": t, "time": time.strftime("%m-%d %H:%M", time.localtime(ts)),
+             "head": " ".join((x or "").split())[:90]} for i, t, ts, x in rows]
+
+
+def unread_count(store) -> int:
+    ensure_schema(store)
+    return store.db.execute("SELECT count(*) FROM news_posts WHERE read = 0 AND ts > ?",
+                            (time.time() - 2 * 86400,)).fetchone()[0]
+
+
+def open_post(store, post_id: int) -> dict | None:
+    ensure_schema(store)
+    row = store.db.execute("SELECT id, title, ts, text, link FROM news_posts WHERE id = ?", (post_id,)).fetchone()
+    if not row:
+        return None
+    with store.db:
+        store.db.execute("UPDATE news_posts SET read = ? WHERE id = ?", (time.time(), post_id))
+    return {"id": row[0], "channel": row[1], "time": time.strftime("%m-%d %H:%M", time.localtime(row[2])),
+            "text": row[3], "link": row[4]}
+
+
+class TelegramNews:
+    """Polls the configured channels with the owner's Telegram session; stores posts, sends nothing."""
+
+    def __init__(self, cfg, store, client=None):
+        self.cfg, self.store = cfg, store
+        self.client = client          # the Telegram channel's client when that runs in this process
+        self.channels: list[tuple[object, str, str]] = []    # (entity, title, username)
+        self.error = ""
+
+    async def _resolve(self, client):
+        from telethon import utils
+        wanted = [str(c).strip() for c in self.cfg.telegram.news_channels if str(c).strip()]
+        by_name: dict[str, object] = {}
+        found = []
+        for want in wanted:
+            handle = want.removeprefix("https://").removeprefix("t.me/").removeprefix("@").strip("/")
+            entity = None
+            if handle.lstrip("-").isdigit() or handle.isascii():
+                try:
+                    entity = await client.get_entity(int(handle) if handle.lstrip("-").isdigit() else handle)
+                except Exception:
+                    entity = None
+            if entity is None:
+                if not by_name:     # display names: look through the owner's own chat list once
+                    async for dialog in client.iter_dialogs():
+                        if dialog.is_channel and not dialog.is_group:     # broadcast channels, not chat groups
+                            by_name.setdefault(dialog.name.strip(), dialog.entity)
+                entity = by_name.get(want) or next(
+                    (e for name, e in by_name.items() if want in name), None)
+            if entity is None:
+                log.warning("news: channel %r not found in the Telegram account", want)
+                continue
+            found.append((entity, utils.get_display_name(entity) or want, getattr(entity, "username", "") or ""))
+        self.channels = found
+        log.info("news: following %s", ", ".join(t for _, t, _ in found) or "nothing")
+
+    async def _fetch(self, client, entity, title: str, username: str):
+        from telethon import utils
+        channel = str(utils.get_peer_id(entity))
+        last = self.store.db.execute("SELECT max(post) FROM news_posts WHERE channel = ?", (channel,)).fetchone()[0]
+        rows = []
+        async for msg in client.iter_messages(entity, limit=FIRST_FETCH if not last else 100, min_id=last or 0):
+            text = (msg.message or "").strip()
+            if not text:
+                continue        # photo/video-only posts: nothing to read
+            link = f"https://t.me/{username}/{msg.id}" if username else ""
+            rows.append((channel, msg.id, msg.date.timestamp(), title, text[:6000], link))
+        if rows:
+            with self.store.db:
+                self.store.db.executemany(
+                    "INSERT OR IGNORE INTO news_posts (channel, post, ts, title, text, link) VALUES (?,?,?,?,?,?)",
+                    rows)
+
+    async def run(self):
+        ensure_schema(self.store)
+        own = self.client is None
+        if own:
+            from .channels.telegram import client_for
+            try:
+                client = client_for(self.cfg)
+            except ValueError as error:
+                self.error = str(error)
+                log.warning("news: %s", error)
+                return
+            await client.connect()
+        else:
+            client = self.client
+            while not client.is_connected():
+                await asyncio.sleep(5)
+        try:
+            if not await client.is_user_authorized():
+                self.error = "Telegram 还没登录：uv run twin telegram-login"
+                log.warning("news: %s", self.error)
+                return
+            await self._resolve(client)
+            while True:
+                for entity, title, username in self.channels:
+                    try:
+                        await self._fetch(client, entity, title, username)
+                    except Exception as error:
+                        log.info("news: fetching %s failed (%s)", title, type(error).__name__)
+                with self.store.db:
+                    self.store.db.execute("DELETE FROM news_posts WHERE ts < ?", (time.time() - KEEP_SECONDS,))
+                await asyncio.sleep(POLL_SECONDS)
+        finally:
+            if own:
+                await client.disconnect()

@@ -51,44 +51,108 @@ recent 里 “主人” 说的话就是你自己刚说的：别接着自己的�
 只输出 JSON：{"lines": ["第一条", "第二条"], "why": "一句话"}，一到三条。"""
 
 
+def mode(cfg) -> str:
+    """The owner's choice in the console: auto (my own judgement), list (only the listed chats), off."""
+    value = str(getattr(cfg.agent, "initiative_mode", "auto") or "auto")
+    return value if value in ("auto", "list", "off") else "auto"
+
+
+def chosen_chats(cfg) -> set[str]:
+    return {" ".join(str(x).split()) for x in getattr(cfg.agent, "initiative_chats", []) if str(x).strip()}
+
+
+def may_open(cfg, chat: str, title: str) -> bool:
+    """Whether the owner lets me start a topic in this chat."""
+    current = mode(cfg)
+    if current == "off":
+        return False
+    if current == "list":
+        chosen = chosen_chats(cfg)
+        return chat in chosen or " ".join((title or "").split()) in chosen
+    return True
+
+
 def _candidates(hub, limit: int = 12) -> list[dict]:
     store = hub.agent.store
     # On the agent's own account (self_identity set) everything it said is its own conversation;
     # on the owner's account only the owner's hand-written lines show who the owner is close to.
     own_account = bool(hub.agent.cfg.agent.self_identity.strip())
     mine = "" if own_account else "AND NOT json_extract(payload,'$.by_agent') "
+    # The owner's choice in the console. In list mode only the listed chats (titles or ids) —
+    # including ones I have never spoken in yet; off: nobody.
+    current = mode(hub.agent.cfg)
+    if current == "off":
+        return []
+    listing = current == "list"
     rows = store.db.execute(
-        "SELECT chat, count(*) AS own, max(ts) AS last FROM messages WHERE channel='wechat' "
-        "AND json_extract(payload,'$.outgoing') " + mine +
-        "GROUP BY chat ORDER BY own DESC LIMIT 60").fetchall()
+        "SELECT chat, sum(CASE WHEN json_extract(payload,'$.outgoing') " + mine + "THEN 1 ELSE 0 END) AS own, "
+        "max(ts) AS last FROM messages WHERE channel='wechat' GROUP BY chat "
+        + ("" if listing else "HAVING own > 0 ") + "ORDER BY own DESC LIMIT ?", (400 if listing else 60,)).fetchall()
     owners = set(hub.agent.cfg.agent.owner_ids)
     channel = hub.channels.get("wechat")
+    focus = getattr(hub, "focus", None)
+    memory = getattr(focus, "memory", None)
+    now = time.time()
     out = []
     for chat, own, _ in rows:
         key = ("wechat", chat)
-        if channel is None or not channel.allows(chat) or chat.endswith("@chatroom"):
+        group = chat.endswith("@chatroom")
+        if channel is None or not channel.allows(chat):
             continue
         if chat == hub.agent.cfg.wechat.sandbox_chat or store.muted(key) or store.owner_paused_until(key):
             continue
         recent = store.recent(key, 12)
         if not recent:
             continue
+        title = next((m.chat_title for m in reversed(recent) if m.chat_title), "") or chat
+        listed = listing and may_open(hub.agent.cfg, chat, title)
+        if listing and not listed:
+            continue
+        if group and not own_account and not listed:
+            continue    # on the owner's account the agent opens a group only when the owner listed it
         last = recent[-1]
-        if not last.outgoing and time.time() - last.ts < 3 * 86400:
-            continue  # they spoke last and recently: answering is the reply loop's job
+        quiet = now - last.ts
+        if group and listed:
+            if quiet < 30 * 60:
+                continue    # still talking: joining in is the reply loop's call
+        elif group:
+            # A group I take part in that has gone quiet: bringing something of my own is starting
+            # a topic. While it is still talking, joining in is the reply loop's call.
+            if quiet < 30 * 60:
+                continue
+            if not any(m.outgoing and m.by_agent and now - m.ts < 3 * 86400 for m in store.recent(key, 80)):
+                continue
+        elif not last.outgoing and quiet < 3600:
+            # They just spoke: answering is the reply loop's job. (Once it chose to leave a "好好"
+            # unanswered, that line must not keep the person off the list for days.)
+            continue
         owner_last = [m.text for m in recent if m.outgoing and (own_account or not m.by_agent)][-3:]
+        about = ""
+        rules: list[str] = []
+        likes: list[str] = []
+        if memory is not None:
+            try:
+                about = "" if group else memory.profile(chat)
+                rules = memory.rules_for(key)
+                likes = memory.chat_interests(key)
+            except Exception:
+                about, rules, likes = "", [], []
+        about = about or (store.impression(key) or {}).get("text", "")
         out.append({
-            "index": len(out), "chat": chat, "title": last.chat_title or chat,
-            "since_last_hours": round((time.time() - last.ts) / 3600, 1),
+            "index": len(out), "chat": chat, "title": title, "group": group,
+            "since_last_hours": round(quiet / 3600, 1),
             "last_lines": [("agent" if m.by_agent else ("主人" if m.outgoing else "对方")) + ": " + m.text[:60] for m in recent[-6:]],
+            "recent": [("我" if m.outgoing and (own_account or m.by_agent) else (m.sender_name or "对方"))
+                       + ": " + m.render(50) for m in recent[-3:]],
             "last_owner": owner_last,
-            "relationship": (("【主人】最亲近的人；" if chat in owners else "")
-                             + (store.impression(key) or {}).get("text", ""))[:300],
+            "relationship": (("【主人】最亲近的人；" if chat in owners else "") + about)[:300],
+            "rules": rules[:4],
+            "likes": likes,
             "samples": owner_last,
         })
-        if len(out) >= limit:
-            break
-    out.sort(key=lambda c: c["chat"] not in owners)      # the closest person comes to mind first
+    # The closest person comes to mind first, then private chats, then groups (each by how much we talk).
+    out.sort(key=lambda c: (c["chat"] not in owners, c["group"]))
+    out = out[:limit]
     for i, c in enumerate(out):
         c["index"] = i
     return out
@@ -118,6 +182,27 @@ class Initiative:
             return False
         return chat is None or all(c != chat for _, c in self.sent)
 
+    def people_note(self, candidates: list[dict] | None = None, limit: int = 8) -> str:
+        """Who I could message right now, as lines for a thought in the main loop."""
+        focus = self.hub.focus
+        if candidates is None:
+            if mode(self.hub.agent.cfg) == "off":
+                return ""
+            if not self._allowed_today():
+                return f"（今天已经主动找过 {len(self.sent)} 次人了，够了，看到好东西先记着）"
+            candidates = [c for c in _candidates(self.hub) if self._allowed_today(c["chat"])]
+        if not candidates:
+            return ""
+        people = []
+        for c in candidates[:limit]:
+            kind = "群" if c.get("group") else "私聊"
+            rules = f"；约定：{'；'.join(c['rules'])[:120]}" if c.get("rules") else ""
+            likes = f"；爱聊：{'、'.join(c['likes'])[:80]}" if c.get("likes") else ""
+            people.append(f"- 「{c['title']}」(chat={focus.ids.of(('wechat', c['chat']))}，{kind}，"
+                          f"{c['since_last_hours']} 小时没动静)：{c.get('relationship', '')[:100]}{likes}{rules}"
+                          f" 最近：{' / '.join(c.get('recent') or [])[:140]}")
+        return (f"可以找的人（今天已主动找过 {len(self.sent)} 次，最多 {self.per_day} 次）：\n" + "\n".join(people))
+
     async def consider(self, reason: str, finding: dict | None = None):
         life = getattr(self.hub, "life", None)
         if life and life.resting:
@@ -138,17 +223,11 @@ class Initiative:
         if focus is not None:
             # One person, one loop: the urge to reach out is a thought in the main loop.
             # Only real sends count against the day (focus.reply records them via proactive_sent).
-            people = []
-            for c in candidates[:8]:
-                key = tuple(c["chat"]) if isinstance(c["chat"], (list, tuple)) else ("wechat", c["chat"])
-                people.append(f"- 「{c['title']}」(chat={focus.ids.of(key)})：{c.get('relationship', '')[:80]}"
-                              f" 最近：{' / '.join(str(x) for x in (c.get('last_lines') or [])[-2:])[:120]}")
             seen = f"\n刚看到的：{json.dumps(finding, ensure_ascii=False)[:400]}" if finding else ""
-            today = len(self.sent)
             focus.internal(f"{reason}。想想要不要主动找谁聊几句：分享刚看到/想到的、接上次没聊完的、"
-                           f"去办答应过的事，或者就是想找熟人说两句；要分享的东西先读完原文、确定有意思再发；没有想说的就不说"
-                           f"（今天已主动找过 {today} 次，最多 {self.per_day} 次）{seen}\n"
-                           "可以找的人：\n" + "\n".join(people), None)
+                           f"去办答应过的事，或者就是想找熟人说两句；要分享的东西先读完原文、确定有意思再发；没有想说的就不说。"
+                           f"群里开话题就像群友随手丢个东西进去，不用打招呼{seen}\n"
+                           + self.people_note(candidates), None)
             self.last_thought = time.time()
             self._note(reason, "想了想要不要找人（交给主循环）", candidates=[c["title"] for c in candidates][:6])
             return

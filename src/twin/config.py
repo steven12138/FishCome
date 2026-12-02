@@ -75,6 +75,7 @@ class TelegramConfig:
     session: str = "data/telegram"
     reply_chats: list[str] = field(default_factory=list)   # chat ids or @usernames allowed to auto-reply
     backfill: int = 200          # messages per chat imported on first sight
+    news_channels: list[str] = field(default_factory=list)  # channels to read in free time (@name, link, id or title); never sent to
 
 
 @dataclass
@@ -137,6 +138,8 @@ class AgentConfig:
     self_identity: str = ""       # who the agent itself is (e.g. 大肥鱼); empty = speak as owner_name
     owner_ids: list[str] = field(default_factory=list)    # the owner's account(s): obey them in any chat
     owner_names: list[str] = field(default_factory=list)  # display-name fallback (ids are stable)
+    initiative_mode: str = "auto"  # starting topics: auto (its own judgement) | list (only initiative_chats) | off
+    initiative_chats: list[str] = field(default_factory=list)  # chats it may start a topic in, in list mode (id or title)
     persona: str = ""             # stable owner-provided traits and conversational preferences
     independent_persona: bool = False  # speak as the configured character instead of imitating the account owner
     natural_replies: bool = False  # give active conversations a less conservative reply threshold
@@ -147,6 +150,7 @@ class AgentConfig:
     legacy_bot_until: float = 0.0
     web_access: bool = False      # let the agent look things up on the web in real chats
     python_tools: bool = False    # allow WeChat turns to execute code inside the Python sandbox
+    python_network: bool = False  # sandbox code may use the internet (own namespace via pasta; host loopback unreachable)
     draw_memes: bool = False      # use the logged-in Codex image tool for occasional WeChat replies
     never_sleeps: bool = False    # this persona never sleeps; life picks only awake activities
     draw_cooldown_minutes: float = 0.0   # no cooldown by default

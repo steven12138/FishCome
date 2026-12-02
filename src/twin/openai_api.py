@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import html
 import json
+import logging
 import re
 import time
 from dataclasses import asdict, replace
@@ -250,6 +251,9 @@ class Bridge:
         self.app.get("/api/status")(self.api_status)
         self.app.get("/api/usage")(self.api_usage)
         self.app.get("/api/settings")(self.api_settings)
+        self.app.get("/api/initiative")(self.api_initiative)
+        self.app.post("/api/initiative")(self.api_initiative_set)
+        self.app.post("/api/initiative/summarize")(self.api_initiative_summarize)
         from .brain import mount as mount_brain
         mount_brain(self.app, hub.brain)
         self.app.post("/api/settings")(self.api_save_settings)
@@ -492,6 +496,113 @@ class Bridge:
             memory.set_block(scope, items, label, by="owner")
             self.hub.focus._people_key = None
             return {"items": memory.block(scope, label)}
+        return await self._control(request, act)
+
+    async def api_initiative(self):
+        """Every WeChat chat in scope, and whether the agent may start a topic there by itself."""
+        from . import initiative as init
+        cfg, store = self.cfg, self.store
+        current = init.mode(cfg)
+        chosen = init.chosen_chats(cfg)
+        own_account = bool(cfg.agent.self_identity.strip())
+        channel = self.hub.channels.get("wechat")
+        now = time.time()
+        rows = store.db.execute(
+            "SELECT chat, max(ts), sum(CASE WHEN json_extract(payload,'$.by_agent') THEN 1 ELSE 0 END), "
+            "max(CASE WHEN json_extract(payload,'$.by_agent') THEN ts END), "
+            "sum(CASE WHEN json_extract(payload,'$.outgoing') THEN 1 ELSE 0 END) "
+            "FROM messages WHERE channel='wechat' GROUP BY chat ORDER BY max(ts) DESC LIMIT 400").fetchall()
+        chats = []
+        for chat, last, mine, mine_last, outgoing in rows:
+            if channel is None or not channel.allows(chat) or chat == cfg.wechat.sandbox_chat:
+                continue
+            recent = store.recent(("wechat", chat), 1)
+            title = (recent[-1].chat_title if recent else "") or chat
+            group = chat.endswith("@chatroom")
+            listed = chat in chosen or " ".join(title.split()) in chosen
+            # What auto mode would do (the timing rules — quiet for a while, not just spoken — come on top).
+            if group:
+                auto = own_account and bool(mine_last) and now - mine_last < 3 * 86400
+                why = "最近 3 天在群里说过话" if auto else ("没在这个群说过话" if not mine_last else "3 天没在这个群说话了")
+            else:
+                auto = bool(outgoing)
+                why = "聊过的人" if auto else "还没跟这个人说过话"
+            muted = store.muted(("wechat", chat))
+            allowed = (current == "auto" and auto) or (current == "list" and listed)
+            memory = getattr(self.hub.focus, "memory", None) if self.hub.focus else None
+            likes = memory.interests_meta(("wechat", chat)) if memory else {"items": [], "updated": None, "by": ""}
+            chats.append({"chat": chat, "title": title, "group": group, "last": last, "agent_lines": mine or 0,
+                          "listed": listed, "auto": auto, "auto_why": why, "allowed": allowed and not muted,
+                          "muted": muted, "owner": chat in set(cfg.agent.owner_ids),
+                          "interests": likes["items"], "interests_by": likes["by"],
+                          "interests_updated": likes["updated"]})
+        initiative = getattr(self.hub, "initiative", None)
+        return {"mode": current, "chats": chats, "listed_unknown": sorted(
+                    x for x in chosen if not any(x in (c["chat"], " ".join(c["title"].split())) for c in chats)),
+                "per_day": initiative.per_day if initiative else 0,
+                "sent_today": len(initiative.sent) if initiative else 0,
+                "log": (initiative.log[-20:] if initiative else [])}
+
+    async def api_initiative_set(self, request: Request):
+        """{mode} and/or {chat, allowed}: change the owner's choice (saved to config.toml)."""
+        async def act(body):
+            from . import initiative as init
+            updates = {}
+            if "mode" in body:
+                if body["mode"] not in ("auto", "list", "off"):
+                    raise ValueError("mode 只能是 auto / list / off")
+                updates["initiative_mode"] = body["mode"]
+                if body["mode"] == "list" and not init.chosen_chats(self.cfg) and "chat" not in body:
+                    # Switching to the list with nothing on it: start from what auto mode would pick.
+                    current = await self.api_initiative()
+                    updates["initiative_chats"] = [c["chat"] for c in current["chats"] if c["auto"]]
+            if "chat" in body and "allowed" in body:
+                chat = str(body["chat"]).strip()
+                if not chat:
+                    raise ValueError("chat 不能为空")
+                recent = self.store.recent(("wechat", chat), 1)
+                title = " ".join(((recent[-1].chat_title if recent else "") or "").split())
+                items = [x for x in self.cfg.agent.initiative_chats
+                         if " ".join(str(x).split()) not in (chat, title)]
+                if body.get("allowed"):
+                    items.append(chat)          # stored by id: titles change
+                updates["initiative_chats"] = items
+            if "interests" in body:
+                chat = str(body.get("chat") or "").strip()
+                items = body["interests"]
+                if not chat or not isinstance(items, list):
+                    raise ValueError("interests 要带 chat，而且是列表")
+                memory = self._focus_memory()
+                memory.set_block(memory.chat_scope(("wechat", chat)), [str(x) for x in items], "interests", by="owner")
+                updates.pop("initiative_chats", None)
+            if updates:
+                self.update_settings({"agent": updates})
+            elif "interests" not in body:
+                raise ValueError("没有要改的")
+            return await self.api_initiative()
+        return await self._control(request, act)
+
+    async def api_initiative_summarize(self, request: Request):
+        """{chat}: summarize what that chat likes to talk about now (overwrites an owner edit: the owner
+        asked). {all: true}: every chat in the list without an owner edit, in the background."""
+        async def act(body):
+            memory = self._focus_memory()
+            if body.get("all"):
+                chats = [c["chat"] for c in (await self.api_initiative())["chats"] if c["interests_by"] != "owner"]
+
+                async def run():
+                    for chat in chats:
+                        try:
+                            await memory.summarize_interests(("wechat", chat))
+                        except Exception as error:
+                            logging.getLogger(__name__).info("interest summary %s: %s", chat, error)
+                memory._spawn(run())
+                return {"started": len(chats)}
+            chat = str(body.get("chat") or "").strip()
+            if not chat:
+                raise ValueError("chat 不能为空")
+            items = await memory.summarize_interests(("wechat", chat), force=True)
+            return {"interests": items}
         return await self._control(request, act)
 
     async def api_resume(self, request: Request):

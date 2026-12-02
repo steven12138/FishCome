@@ -44,7 +44,7 @@ class Hub:
         self._last_owner: dict[Chat, Message] = {}
         from .brain import Brain
         from .tools import python as python_tool, browser as browser_tool
-        python_tool.configure(agent.cfg.data_dir)
+        python_tool.configure(agent.cfg.data_dir, agent.cfg)
         browser_tool.configure(agent.cfg)
         self.brain = Brain(self)
         agent.store.on_media_update = self.brain.media_updated
@@ -52,6 +52,7 @@ class Hub:
         if agent.cfg.agent.loop == "focus":
             from .focus.loop import FocusLoop
             self.focus = FocusLoop(self)
+        self.news = None        # Telegram news channels reader (news.py), when configured
         self.closed = False
         self._tasks: set[asyncio.Task] = set()
 
@@ -67,7 +68,32 @@ class Hub:
         def idle():
             return (not self.life.resting and not self.mind.queue and not (self.gate and self.gate.pending)
                     and all(not a.driver or a.driver.done() for a in self.sessions.values()))
-        return asyncio.create_task(Interests(self.agent).heartbeat(idle))
+
+        async def background():
+            jobs = [Interests(self.agent).heartbeat(idle)]
+            if self.agent.cfg.agent.python_tools:
+                jobs.append(self._python_base())
+            from . import news
+            if news.configured(self.agent.cfg):
+                telegram = self.channels.get("telegram")     # same session file: share its client
+                self.news = news.TelegramNews(self.agent.cfg, self.agent.store,
+                                              getattr(telegram, "client", None))
+                jobs.append(self.news.run())
+            if jobs:
+                await asyncio.gather(*jobs)
+            else:
+                await asyncio.Event().wait()
+        return asyncio.create_task(background())
+
+    async def _python_base(self):
+        """The sandbox's venv gets sympy/numpy/scipy/… once, in the background."""
+        from .tools import python as python_tool
+        import logging
+        try:
+            if await python_tool.prepare():
+                logging.getLogger(__name__).info("python sandbox: base packages installed")
+        except Exception as error:
+            logging.getLogger(__name__).warning("python sandbox: base packages failed: %s", error)
 
     def restore_attention(self, only_channel: str | None = None) -> int:
         """Messages that were waiting to be looked at when the process stopped: queue them again."""

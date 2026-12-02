@@ -5,13 +5,28 @@ from collections import defaultdict
 
 from telethon import TelegramClient, events, types, utils
 
-from ..config import Config
+from ..config import Config, load_env
 from ..events import Message
 from .base import Inbox
 
 
-def client_for(cfg: Config) -> TelegramClient:
+def _app_keys(cfg: Config) -> tuple[str | None, str | None]:
+    """The Telegram app id/hash: this profile's .env, else the project's (a profile such as
+    profiles/sandbox-agent has none of its own). Only the app keys are shared; the login
+    session stays in each profile's data directory."""
     api_id, api_hash = cfg.secret("TELEGRAM_API_ID"), cfg.secret("TELEGRAM_API_HASH")
+    for folder in [cfg.root, *cfg.root.parents]:
+        if api_id and api_hash:
+            break
+        env = load_env(folder / ".env")
+        api_id, api_hash = api_id or env.get("TELEGRAM_API_ID"), api_hash or env.get("TELEGRAM_API_HASH")
+        if (folder / "pyproject.toml").exists():
+            break
+    return api_id, api_hash
+
+
+def client_for(cfg: Config) -> TelegramClient:
+    api_id, api_hash = _app_keys(cfg)
     if not api_id or not api_hash:
         raise ValueError("Set id= and hash= in .env first")
     session = cfg.root / cfg.telegram.session

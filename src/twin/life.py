@@ -252,8 +252,8 @@ class Life:
             initiative = getattr(self.hub, "initiative", None)
             if focus is not None and hasattr(focus, "leisure"):
                 # One loop: free time becomes a thought there (read, look around, maybe share).
-                focus.leisure(self.current)
-                if self.current.kind == "phone" and initiative:
+                # A free moment that became a thought already offers who to share with.
+                if not focus.leisure(self.current) and self.current.kind == "phone" and initiative:
                     await initiative.consider("刚拿起手机")
             elif self.current.kind == "browse":
                 finding = await self._browse()

@@ -44,7 +44,7 @@ PEOPLE_BUDGET = 1500        # people module
 CHAT_TOOLS = {"browse", "chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
               "pip_install", "python_reset", "draw_meme", "send_meme", "save_meme", "send_image", "note_todo", "done_todo", "postpone_todo",
               "cancel_todo", "note_knowledge", "edit_memory", "remember", "feel", "cat_mode", "tell_owner", "recall",
-              "discover_tools"}
+              "discover_tools", "read_news"}
 # A direct question need not end with "?": Chinese asks with 吗/呢/怎么/为什么… and often omits punctuation.
 
 
@@ -154,6 +154,7 @@ class FocusLoop:
         self.turn_id = ""
         self.turn_started = 0.0
         self.current: tuple | None = None
+        self.opened_by: tuple | None = None
         self.task: asyncio.Task | None = None
         self.busy = False
         self.closed = False
@@ -316,7 +317,7 @@ class FocusLoop:
     LEISURE = {
         "browse": "上网闲逛：可以刷刷今天的新闻、看看自己感兴趣的方向有什么新东西、查查最近聊天里让你好奇的事",
         "research": "做科研/写代码，歇口气：可以看看 AI / agent 方向最近的新论文、新模型、新工具",
-        "phone": "刷手机：可以翻翻群里刚才在聊啥、刷两条新闻热搜",
+        "phone": "刷手机：可以翻翻群里刚才在聊啥、刷两条新闻（关注的频道、热搜）",
     }
 
     def interests(self) -> list[str]:
@@ -348,12 +349,22 @@ class FocusLoop:
             "SELECT topic FROM findings WHERE ts > ? ORDER BY ts DESC LIMIT 6", (now - 86400,))]
         if read:
             cues.append("今天已经看过的（别重复查）：" + "、".join(read))
+        if "read_news" in self.tools.allowed():
+            from .. import news
+            fresh = news.unread(self.store, 6)
+            if fresh:
+                cues.append(f"关注的 Telegram 频道有 {news.unread_count(self.store)} 条没看的（read_news 打开看全文）：\n"
+                            + "\n".join(f"  [{n['id']}] {n['channel']} {n['time']}：{n['head']}" for n in fresh))
+        initiative = getattr(self.hub, "initiative", None)
+        if initiative is not None and (people := initiative.people_note()):
+            cues.append(people)
         self.leisure_turn = True
         self.internal(f"现在在{activity.label}（{activity.note}），有点空。{hint}。\n"
                       + ("\n".join(cues) + "\n" if cues else "")
                       + "看什么、看不看都由你，像人闲下来随手刷一刷：查一两次就够，别为了看而看。"
                         "看到的会记住；真学会了什么就 note_knowledge（source 写自己看的）；"
-                        "觉得某个人会感兴趣也可以顺手发给他（reply 写 chat 编号），没有就不发。"
+                        "看到好玩的、觉得某个人或某个群会感兴趣，就顺手发过去（reply 写下面的 chat 编号，带上链接也行），"
+                        "像刷到东西转给朋友那样；没有就不发。"
                         "刷到离谱的东西（AI 编的题解、自相矛盾的文章、标题党）可以截一句吐槽给会感兴趣的人。", None)
         self.event("leisure", {"activity": activity.kind})
         return True
@@ -433,6 +444,8 @@ class FocusLoop:
             return
         self.memory.maybe_consolidate(chats, idle, self.cfg.mind.consolidate_idle_minutes,
                                       owner_ids=self.cfg.agent.owner_ids)
+        if idle >= 5 * 60:
+            self.memory.maybe_interests([k for k in chats if k[0] == "wechat"])
         if self.embedder is not None and idle > 60 and now - self.last_vector_sync > 300:
             self.last_vector_sync = now
             self.memory._spawn(self.memory.sync_vectors())
@@ -446,8 +459,18 @@ class FocusLoop:
     def maybe_urge(self, now: float):
         """Idle and awake for long: the wish to talk to someone builds up (needs that grow with
         silence and drop after talking — dsh-companion-heartbeat). Rarely, it acts on it."""
-        idle = now - self.last_activity
-        if idle < 3 * 3600 or now - self.last_urge < 3 * 3600 or self.asleep() or self.busy:
+        if now - self.last_urge < 3 * 3600 or self.asleep() or self.busy:
+            return
+        # Silence is since I last said anything to anyone: turns spent only listening in busy groups
+        # or reading in free time don't count as having talked.
+        try:
+            spoke = self.store.db.execute(
+                "SELECT max(ts) FROM messages WHERE json_extract(payload,'$.by_agent')").fetchone()[0]
+        except Exception:
+            spoke = None
+        idle = now - (spoke or self.last_activity)
+        if idle < 3 * 3600:
+            self.last_urge = max(self.last_urge, spoke or now)    # look again once 3 hours have passed
             return
         initiative = getattr(self.hub, "initiative", None)
         life = getattr(self.hub, "life", None)
@@ -832,6 +855,7 @@ class FocusLoop:
         self.turn_id = uuid4().hex
         self.turn_started = time.time()
         self.current = tuple(key)
+        self.opened_by = tuple(key) if batch else None      # their messages are why I'm looking
         self.busy = True
         self.memory.begin_session()
         self.failures = {}
@@ -848,6 +872,8 @@ class FocusLoop:
             self.loaded_tools = ["list_chats", "open_chat", "search_messages"]
             if self.leisure_turn and "web_lookup" in self.tools.allowed():
                 self.loaded_tools.append("web_lookup")     # free time: reading a page is in reach
+            if "read_news" in self.tools.allowed():
+                self.loaded_tools.append("read_news")      # the news channels I follow are on the phone
         self.leisure_turn = False
         self.store.trace(self.turn_id, MAIN, "turn_start", {"chat": list(key), "context_chars": self.mind.size()})
         try:
@@ -1077,6 +1103,10 @@ class FocusLoop:
         research_query = str(args.get("research_query") or "").strip()[:400]
         research_url = str(args.get("research_url") or "").strip()
         proactive = self.spoke_first(key)
+        if proactive and key[0] == "wechat":
+            from ..initiative import may_open
+            if not may_open(self.cfg, key[1], self.tools._title(key)):
+                return {"error": "这个聊天不在主人允许你主动开话题的名单里；没人找你就别去这里开口"}, False
         if proactive and (research_query or research_url):
             # Starting a conversation: nobody is waiting, so there is nothing to hold with a
             # "看到个东西，我看看" line. Read it first; open only if it turned out worth sharing.
@@ -1289,6 +1319,8 @@ class FocusLoop:
 
     def spoke_first(self, key) -> bool:
         """Nobody in this chat was waiting for me: saying something now is starting a conversation."""
+        if self.opened_by == tuple(key):
+            return False        # answering what they just said, however late I got to it
         recent = self.store.recent(key, 12)
         theirs = [m for m in recent if not m.outgoing]
         if not theirs:
