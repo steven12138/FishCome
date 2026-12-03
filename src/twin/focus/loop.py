@@ -370,7 +370,7 @@ class FocusLoop:
                       + "看什么、看不看都由你，像人闲下来随手刷一刷：查一两次就够，别为了看而看。"
                         "看到的会记住；真学会了什么就 note_knowledge（source 写自己看的）；"
                         "看到好玩的、觉得某个人或某个群会感兴趣，就记个打算：note_todo(chat=下面的编号或名字, due=现在, "
-                        "material=你读到的要点和链接)，轮到它时你会去那个聊天看看大家在聊什么，再像刷到东西转给朋友那样发；没有就不记。"
+                        "material=你读到的要点；频道帖文写上“频道帖文 #编号”)，轮到它时你会去那个聊天看看大家在聊什么，再像刷到东西转给朋友那样发；没有就不记。"
                         "刷到离谱的东西（AI 编的题解、自相矛盾的文章、标题党）也可以这样记下来，去吐槽给会感兴趣的人。"
                         "“我的打算”里到了时候的随缘打算（比如偶尔去哪个群分享），也可以趁现在顺手办。", None)
         self.event("leisure", {"activity": activity.kind})
@@ -1259,6 +1259,12 @@ class FocusLoop:
         if act == "silence" or speech["cognitive_mode"] == "silence":
             self.store.trace(self.turn_id, key, "speech", {**speech, "result": "silence"})
             return {"result": "这轮不发言"}, True
+        post, problem = self.news_post(key, args.get("news_id"))
+        if problem:
+            return {"error": problem}, False
+        if post:
+            speech["news"] = {"channel": post["channel"], "text": post["raw"][:1500], "picture": bool(post["media"])}
+        forwarded = False
         images = self._native_images(key)
         planner_words = str(args.get("content") or "").strip()
         interrupted: list[Message] = []     # lines that came in while I was writing
@@ -1286,7 +1292,7 @@ class FocusLoop:
                                                  images=images, planner_words=planner_words,
                                                  interrupted=interrupted, draft=draft,
                                                  mentions=extras["mentions"])
-            if not lines and not content:
+            if not lines and not content and not post:
                 if interrupted:
                     self.store.trace(self.turn_id, key, "dropped_after_glance", {
                         "draft": draft, "newer": [m.render(200) for m in interrupted]})
@@ -1307,6 +1313,10 @@ class FocusLoop:
                 self._absorb(key, newer)
                 self.store.trace(self.turn_id, key, "stale_sent_anyway", {"draft": lines,
                                                                           "newer": [m.render(200) for m in newer]})
+            if post and not forwarded:
+                # Pasted from Telegram the way the owner does: the post whole, its picture, then my words.
+                await self.forward_post(key, post)
+                forwarded, reviewed = True, True
             sent = await self.speak(key, lines, content, target, forced=reviewed or bool(newer), **extras)
             if (isinstance(sent, dict) and "_newer" in sent and not sent.get("sent") and review and not reviewed):
                 # New lines showed up just as the first bubble was about to go. The reader may not
@@ -1341,7 +1351,7 @@ class FocusLoop:
         preview = self.hub.is_preview(*key)
         self.store.turn(key, target, "reply", "preview" if preview else "sent", preview, cue=analyze[:200],
                         turn_id=self.turn_id)
-        said = lines + ([content] if content else [])
+        said = ([f"[转发频道帖文] {' '.join(post['raw'].split())[:40]}"] if post else []) + lines + ([content] if content else [])
         if errand and self.stream:
             self.stream.fulfilled(errand["id"], how=(said[0] if said else "")[:60])
             note += f"；打算 #{errand['id']} 记为办了"
@@ -1430,6 +1440,36 @@ class FocusLoop:
         if not mine and not theirs:
             return ""
         return f"最近 5 分钟这个聊天：你发了 {mine} 条，别人发了 {theirs} 条（自己掂量会不会刷屏）"
+
+    def news_post(self, key, news_id) -> tuple[dict | None, str]:
+        """The channel post a reply forwards, if it may: it exists and hasn't already gone to this chat."""
+        if news_id in (None, "", 0):
+            return None, ""
+        from .. import news
+        try:
+            post = news.post(self.store, int(str(news_id).lstrip("#")))
+        except (TypeError, ValueError):
+            post = None
+        if post is None:
+            return None, f"没有频道帖文 #{news_id}（read_news 看列表）"
+        head = " ".join(post["raw"].split())[:40]
+        for m in self.store.recent(key, 60):
+            if m.outgoing and head and head in " ".join((m.text or "").split()):
+                return None, f"帖文 #{post['id']} 已经在这里发过了，别再贴一遍"
+        return post, ""
+
+    async def forward_post(self, key, post: dict):
+        """A channel post pasted whole, then its picture: copied, not typed, so no typing delay."""
+        target = self.hub._target(key)
+        await asyncio.sleep(min(4.0, 1.0 + len(post["raw"]) / 2000))
+        await self.hub.deliver(target, post["raw"], fresh=False)
+        if post["media"]:
+            await asyncio.sleep(1.0)
+            await self.hub.deliver_image(target, post["media"])
+        self.event("forward_news", {"chat": list(key), "id": post["id"], "channel": post["channel"],
+                                    "picture": bool(post["media"])})
+        self.store.trace(self.turn_id, key, "forward_news", {"id": post["id"], "channel": post["channel"],
+                                                            "text": post["raw"][:300], "picture": post["media"]})
 
     def errand(self, key, todo) -> tuple[dict | None, str]:
         """The intention a line is for, if it may be: still open, meant for this chat (or for no chat

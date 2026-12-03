@@ -39,7 +39,7 @@ PROMPT = """你在替主人决定：此刻要不要主动给谁发消息。像�
 可以说刚看到公开资料，但别编自己的经历、已经做过的事和承诺。最近发过同一个问题或梗，就等对方接。
 mind 是你自己连续的思路（最近在各个聊天里听到、说过、在做什么，和答应过还没办的事 open_threads）：
 主动找人要和它一致——刚说过的话别再说一遍，答应过的事优先去办，别人私聊里的私事不带给第三个人。
-语气、长度、标点照 persona 和 samples（主人真发给这个人的话）。分享东西时可以带上链接，一两句就够。
+语气、长度、标点照 persona 和 samples（主人真发给这个人的话）。分享东西用自己的话一两句就够，不贴链接；频道帖文就整条转发（reply 的 news_id），自己只说一两句反应。
 只输出 JSON：{"send": false} 或 {"send": true, "index": 0, "why": "简短理由", "lines": ["第一条", "第二条"]}。"""
 
 
@@ -226,7 +226,7 @@ class Initiative:
             seen = f"\n刚看到的：{json.dumps(finding, ensure_ascii=False)[:400]}" if finding else ""
             focus.internal(f"{reason}。想想要不要主动找谁聊几句：分享刚看到/想到的、接上次没聊完的、"
                            f"去办答应过的事，或者就是想找熟人说两句；要分享的东西先读到网页正文或频道帖文、确定有意思再说；没有想说的就不说。"
-                           f"想找谁就记个打算（note_todo，chat=对方，due=现在，material=要说的东西和链接），"
+                           f"想找谁就记个打算（note_todo，chat=对方，due=现在，material=要说的东西；频道帖文写上“频道帖文 #编号”），"
                            f"轮到时你会在那个聊天里看了再开口。群里开话题就像群友随手丢个东西进去，不用打招呼{seen}\n"
                            + self.people_note(candidates), None)
             self.last_thought = time.time()

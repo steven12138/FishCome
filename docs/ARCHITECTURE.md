@@ -194,7 +194,7 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 
 ### 5.5 发言管线（`reply` → `replyer.write` → `speak`）
 
-1. **reply 参数**：planner 填的是"意图"而不是原话——`chat_anlyze`（对局面的分析）、`other_intention / self_intention / speech_intention`、`dialogue_act`、`cognitive_mode`、`stance`、`effort`、`target_length`、`certainty`、`why_me`（含“办打算”）、可选 `todo`（在办哪条打算，发出去即记为办了）、`promise`（这句话里答应以后做的事，发出去即记成打算）、`content`（必须原样发的代码/链接）、`attach_emoji`、`research_query`、`after_reply`。`chat` 写了别的聊天时不发送，转成打算，下一轮在那个聊天里看了再说。参数顺序有讲究：`why_me` 排在 `chat_anlyze`、`other_intention` 后面，模型按顺序生成参数，先分析局面再判断"这话和我有没有关系"。原来排在前面，它会先凭第一印象标"只是能接一句"，分析里明明写着"在调侃我"，话还是被闸门丢掉。
+1. **reply 参数**：planner 填的是"意图"而不是原话——`chat_anlyze`（对局面的分析）、`other_intention / self_intention / speech_intention`、`dialogue_act`、`cognitive_mode`、`stance`、`effort`、`target_length`、`certainty`、`why_me`（含“办打算”）、可选 `todo`（在办哪条打算，发出去即记为办了）、`promise`（这句话里答应以后做的事，发出去即记成打算）、`news_id`（转发一条 Telegram 频道帖文：帖文原文整条贴、配图紧跟、自己的一两句反应在后，不贴链接；帖文的原文和配图由 `news.py` 抓取时存下）、`content`（必须原样发的代码/链接）、`attach_emoji`、`research_query`、`after_reply`。`chat` 写了别的聊天时不发送，转成打算，下一轮在那个聊天里看了再说。参数顺序有讲究：`why_me` 排在 `chat_anlyze`、`other_intention` 后面，模型按顺序生成参数，先分析局面再判断"这话和我有没有关系"。原来排在前面，它会先凭第一印象标"只是能接一句"，分析里明明写着"在调侃我"，话还是被闸门丢掉。
 2. **群聊关系闸**：群里 `why_me` 必须是 `叫我 / 在说我 / 该我说` 之一才发；`只是能接一句` → 记为"旁听"，不发。主动开场不受此限。
 3. **主动开场**（`spoke_first`）：没人在等时不允许"先说一句再去查"；要先查完、确认有意思才开口，writer 会拿到查到的东西。
 4. **writer**（`replyer.py`）：只看目标聊天最近几句、planner 的分析与意图、主人真实说过的话（风格样例）、群里的常用梗、相关知识（回答类才给），以及 humanize 规则；按"一行一条消息"输出。输出为空 = 决定不说。

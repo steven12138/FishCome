@@ -66,23 +66,40 @@ class FallbackLLM:
         raise LLMError(" | ".join(errors) or "no LLM backend available")
 
     async def complete_with_images(self, system: str, prompt: str, images: list[tuple[str, Path]]) -> str:
-        """Only the selected provider gets the original images; fallbacks see text."""
-        primary = self.backends[0]
-        see = getattr(primary, "complete_with_images", None)
-        if see is None or self.open_until.get(0, 0) > time.monotonic():
-            return await self.complete(system, prompt)
-        try:
-            text = await see(system, prompt, images)
-        except BACKEND_ERRORS as error:
-            message = f"{primary.name}: {type(error).__name__}: {error}"[:400]
-            self._failed(0, error)
-            log.warning("LLM image backend failed, trying text fallback: %s", message)
-            return await self._complete(system, prompt, [message], start=1)
-        self._answered(0)
-        self.last_used, self.last_errors = primary.name, []
-        self.last_reasoning = getattr(primary, "last_reasoning", "") or ""
-        self.last_usage = getattr(primary, "last_usage", {}) or {}
-        return text
+        """The images go to whichever backend answers, if it can look at them (DeepSeek can too);
+        one that can't gets the text. A backend whose image call fails for another reason than
+        quota or auth gets one text-only try before the next backend."""
+        errors: list[str] = []
+        now = time.monotonic()
+        candidates = range(len(self.backends))
+        order = [i for i in candidates if self.open_until.get(i, 0) <= now]
+        for i in order or candidates:
+            backend = self.backends[i]
+            see = getattr(backend, "complete_with_images", None)
+            try:
+                if see is None:
+                    text = await backend.complete(system, prompt)
+                else:
+                    try:
+                        text = await see(system, prompt, images)
+                    except BACKEND_ERRORS as error:
+                        if HARD.search(str(error)):
+                            raise
+                        log.info("LLM %s could not take the images (%s), trying text", backend.name,
+                                 f"{type(error).__name__}: {error}"[:160])
+                        text = await backend.complete(system, prompt)
+            except BACKEND_ERRORS as error:
+                errors.append(f"{backend.name}: {type(error).__name__}: {error}"[:400])
+                self._failed(i, error)
+                continue
+            self._answered(i)
+            self.last_used = backend.name
+            self.last_reasoning = getattr(backend, "last_reasoning", "") or ""
+            self.last_usage = getattr(backend, "last_usage", {}) or {}
+            self.last_errors = errors
+            return text
+        self.last_errors = errors
+        raise LLMError(" | ".join(errors) or "no LLM backend available")
 
     def _failed(self, i: int, error: BaseException):
         """One log line when a backend starts being skipped, not one per call: with the quota gone,

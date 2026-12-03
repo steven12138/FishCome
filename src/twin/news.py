@@ -6,7 +6,9 @@ in `news_posts`. Nothing is ever sent to Telegram. A channel can be given as @us
 numeric id, or its display name as it appears in the owner's chat list (e.g. "风向旗").
 
 The main loop sees unread headlines in its free moments (`FocusLoop.leisure`) and opens a post with
-the `read_news` tool; what it read becomes a finding it can share with someone later.
+the `read_news` tool; what it read becomes a finding it can share with someone later. Sharing a post
+is done the way the owner does it: the post's own text pasted whole, its picture after it, and a
+word or two of one's own (reply's `news_id`) — no link, no summary.
 """
 
 from __future__ import annotations
@@ -23,10 +25,16 @@ FIRST_FETCH = 15          # posts per channel on first sight
 SCHEMA = """CREATE TABLE IF NOT EXISTS news_posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT, post INTEGER, ts REAL, title TEXT,
     text TEXT, link TEXT, read REAL DEFAULT 0, UNIQUE(channel, post))"""
+# raw: the post exactly as the channel wrote it (what gets pasted when forwarding; `text` carries
+# the addresses behind hyperlinked words for reading). media: its picture, downloaded, if any.
 
 
 def ensure_schema(store):
     store.db.execute(SCHEMA)
+    columns = {row[1] for row in store.db.execute("PRAGMA table_info(news_posts)")}
+    for name in ("raw", "media"):
+        if name not in columns:
+            store.db.execute(f"ALTER TABLE news_posts ADD COLUMN {name} TEXT DEFAULT ''")
 
 
 def configured(cfg) -> bool:
@@ -55,15 +63,25 @@ def unread_count(store) -> int:
                             (time.time() - 2 * 86400,)).fetchone()[0]
 
 
-def open_post(store, post_id: int) -> dict | None:
+def post(store, post_id: int) -> dict | None:
+    """One post as stored, without marking it read."""
     ensure_schema(store)
-    row = store.db.execute("SELECT id, title, ts, text, link FROM news_posts WHERE id = ?", (post_id,)).fetchone()
+    row = store.db.execute("SELECT id, title, ts, text, link, raw, media FROM news_posts WHERE id = ?",
+                           (int(post_id),)).fetchone()
     if not row:
         return None
-    with store.db:
-        store.db.execute("UPDATE news_posts SET read = ? WHERE id = ?", (time.time(), post_id))
+    from pathlib import Path
+    media = row[6] if row[6] and Path(row[6]).is_file() else ""
     return {"id": row[0], "channel": row[1], "time": time.strftime("%m-%d %H:%M", time.localtime(row[2])),
-            "text": row[3], "link": row[4]}
+            "text": row[3], "link": row[4], "raw": row[5] or (row[3] or "").split("\n\n链接：\n")[0], "media": media}
+
+
+def open_post(store, post_id: int) -> dict | None:
+    found = post(store, post_id)
+    if found:
+        with store.db:
+            store.db.execute("UPDATE news_posts SET read = ? WHERE id = ?", (time.time(), post_id))
+    return found
 
 
 def _sources(msg) -> list[tuple[str, str]]:
@@ -141,12 +159,21 @@ class TelegramNews:
                 text = text[:5400] + "\n\n链接：\n" + "\n".join(f"- {label}：{url}" for label, url in sources)
             # A private channel's post has no public address; its source is the next best link.
             link = f"https://t.me/{username}/{msg.id}" if username else (sources[0][1] if sources else "")
-            rows.append((channel, msg.id, msg.date.timestamp(), title, text[:6000], link))
+            media = ""
+            if getattr(msg, "photo", None):
+                # Its picture, so forwarding it looks like the owner's: text, then the image.
+                path = self.cfg.data_dir / "media" / f"tg_{channel.lstrip('-')}_{msg.id}.jpg"
+                try:
+                    media = str(await client.download_media(msg, file=str(path)) or "")
+                except Exception as error:
+                    log.info("news: picture of %s/%s not saved (%s)", title, msg.id, type(error).__name__)
+            rows.append((channel, msg.id, msg.date.timestamp(), title, text[:6000], link,
+                         (msg.message or "").strip()[:6000], media))
         if rows:
             with self.store.db:
                 self.store.db.executemany(
-                    "INSERT OR IGNORE INTO news_posts (channel, post, ts, title, text, link) VALUES (?,?,?,?,?,?)",
-                    rows)
+                    "INSERT OR IGNORE INTO news_posts (channel, post, ts, title, text, link, raw, media) "
+                    "VALUES (?,?,?,?,?,?,?,?)", rows)
 
     async def run(self):
         ensure_schema(self.store)
@@ -176,8 +203,13 @@ class TelegramNews:
                         await self._fetch(client, entity, title, username)
                     except Exception as error:
                         log.info("news: fetching %s failed (%s)", title, type(error).__name__)
+                old = time.time() - KEEP_SECONDS
+                from pathlib import Path
+                for (media,) in self.store.db.execute(
+                        "SELECT media FROM news_posts WHERE ts < ? AND media != ''", (old,)).fetchall():
+                    Path(media).unlink(missing_ok=True)
                 with self.store.db:
-                    self.store.db.execute("DELETE FROM news_posts WHERE ts < ?", (time.time() - KEEP_SECONDS,))
+                    self.store.db.execute("DELETE FROM news_posts WHERE ts < ?", (old,))
                 await asyncio.sleep(POLL_SECONDS)
         finally:
             self.ready = False
