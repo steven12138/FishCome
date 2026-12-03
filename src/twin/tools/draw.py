@@ -142,23 +142,38 @@ def self_reference(cfg) -> Path | None:
 async def generate(cfg, concept: str, self_portrait: bool = False) -> Path:
     """Draw over the subscription's HTTP endpoint (about 20s); the `codex exec` CLI is the fallback."""
     from ..llm import codex_http
+    from ..llm import services
     if codex_http.available():
         reference = await asyncio.to_thread(self_reference, cfg) if self_portrait else None
-        model = (getattr(cfg.llm, "draw_model", "") or getattr(cfg.llm, "focus_model", "")
-                 or cfg.llm.codex_model or "gpt-6-luna")
-        try:
-            png = await codex_http.generate_image(model, _prompt(concept, self_portrait), reference)
-        except LLMError as error:
-            log.warning("draw over codex_http failed, falling back to the CLI: %s", error)
-        else:
+        for model in services.draw_models(cfg):
+            try:
+                png = await codex_http.generate_image(model, _prompt(concept, self_portrait), reference)
+            except LLMError as error:
+                _note(model, str(error))
+                log.warning("draw over codex_http:%s failed, trying the next: %s", model, error)
+                continue
             if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) <= 12 * 1024 * 1024:
+                _note(model)
                 media = cfg.data_dir / "media"
                 media.mkdir(parents=True, exist_ok=True)
                 dst = media / f"generated_{uuid4().hex}.png"
                 dst.write_bytes(png)
                 return dst
-            log.warning("draw over codex_http returned an unusable file, falling back to the CLI")
+            _note(model, "返回的不是能用的 PNG")
+            log.warning("draw over codex_http:%s returned an unusable file, trying the next", model)
     return await _generate_cli(cfg, concept, self_portrait)
+
+
+# How each drawing model did last (the console's 「画图」 card): {model: {ok, failed, error}}.
+DRAWN: dict[str, dict] = {}
+
+
+def _note(model: str, error: str = ""):
+    entry = DRAWN.setdefault(model, {"ok": 0.0, "failed": 0.0, "error": ""})
+    if error:
+        entry.update(failed=time.time(), error=error[:300])
+    else:
+        entry["ok"] = time.time()
 
 
 async def _generate_cli(cfg, concept: str, self_portrait: bool = False) -> Path:

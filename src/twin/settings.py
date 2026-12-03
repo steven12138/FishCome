@@ -151,13 +151,19 @@ SCHEMA: tuple[Section, ...] = (
     )),
     Section("llm", "谁来干什么", (
         Field("focus_backend", "model", "主循环（思考、工具、读网页、记忆）",
-              "选上面列表里的服务和模型。选的服务出错时自动换 DeepSeek（有密钥时）。保存后下一次调用就换。"),
+              "选上面列表里的服务和模型。保存后下一次调用就换。"),
+        Field("focus_fallback", "lines", "主循环的备用（一行一个）",
+              "主循环出错（额度用完、余额不足、密钥失效、超时）时依次换用，写法 服务:模型。"),
         Field("writer_backend", "model", "写回复（说出口的话）", "留空 = 和主循环同一个。"),
+        Field("writer_fallback", "lines", "写回复的备用（一行一个）", "写回复出错时依次换用，写法 服务:模型。"),
         Field("backend", "model", "后台（日常活动、主动找人、空闲探索、看图）"),
         Field("fallback", "lines", "后台的备用（一行一个）",
-              "后台出错（余额不足、密钥失效、超时）时依次换用，写法 服务:模型，比如 deepseek:deepseek-flash"),
-        Field("focus_effort", "select", "GPT 思考强度", "主循环用 ChatGPT 订阅时的思考强度。", options=("low", "medium", "high")),
-        Field("draw_model", "str", "画图模型（ChatGPT 订阅）", "留空用订阅的默认模型。"),
+              "后台出错时依次换用，写法 服务:模型，比如 deepseek:deepseek-flash"),
+        Field("focus_effort", "select", "GPT 思考强度", "主循环里 GPT 模型的思考强度（主力和备用都按这个）。",
+              options=("low", "medium", "high")),
+        Field("draw_model", "model", "画图（ChatGPT 订阅）", "画图只能用 ChatGPT 订阅的模型。"),
+        Field("draw_fallback", "lines", "画图的备用（一行一个）",
+              "前一个画不出来就换下一个；订阅模型都不行时最后用 codex CLI 再试一次。"),
     ), page="models"),
     Section("llm_advanced", "模型（旧字段）", (
         Field("codex_model", "str", "Codex OAuth 模型", "留空用 Codex CLI 默认模型。"),
@@ -206,6 +212,10 @@ _PAGE_OF = {"wechat": "wechat", "telegram": "initiative", "mind": "talk", "group
             "rhythm": "talk", "exploration": "initiative"}
 SCHEMA = tuple(replace(sec, page=_PAGE_OF[sec.id]) if sec.id in _PAGE_OF else sec for sec in SCHEMA)
 
+# The backup lists, and whose they are (llm/services.py ROLES).
+FALLBACKS = {"focus_fallback": "focus", "writer_fallback": "writer", "fallback": "backend"}
+DRAW = ("draw_model", "draw_fallback")      # subscription models only, stored as bare model names
+
 LIVE_SECTIONS = {"agent": "agent", "wechat": "wechat", "groups": "groups", "llm": "llm",
                  "exploration": "exploration", "mind": "mind", "telegram": "telegram"}
 
@@ -226,15 +236,27 @@ def describe(cfg: Config) -> dict:
         fields = []
         for f in section.fields:
             value = _current(cfg, section.section, f.key)
-            if f.kind == "model" or (section.section, f.key) == ("llm", "fallback"):
-                role = {"backend": "backend", "fallback": "fallback"}.get(f.key, "focus")
-                value = ([services.explicit(cfg, v, role) for v in value] if isinstance(value, list)
-                         else services.explicit(cfg, value, role))
+            implicit = False
+            if section.section == "llm" and f.key in DRAW:
+                drawing = [f"codex_http:{m}" for m in services.draw_models(cfg)]
+                value = drawing[0] if f.key == "draw_model" else drawing[1:]
+                implicit = f.key == "draw_model" and not cfg.llm.draw_model
+            elif section.section == "llm" and f.key in FALLBACKS:
+                value, implicit = services.backups(cfg, FALLBACKS[f.key])
+            elif f.kind == "model":
+                value = services.explicit(cfg, value, "backend" if f.key == "backend" else "focus")
             item = {"key": f.key, "kind": f.kind, "label": f.label, "help": f.help,
                     "value": value, "restart": f.restart}
             if f.options:
                 item["options"] = list(f.options)
-            if f.kind == "model":
+            if implicit:
+                item["implicit"] = True        # never set: shown as what happens now
+            if section.section == "llm" and (f.key in FALLBACKS or f.key in DRAW):
+                choices = services.draw_choices(cfg) if f.key in DRAW else model_choices(cfg)
+                item["options"] = [value for value, _ in choices]
+                item["option_labels"] = dict(choices)
+                item["option_ready"] = {value: services.ready(cfg, value)[0] for value, _ in choices}
+            if f.kind == "model" and f.key not in DRAW:
                 choices = model_choices(cfg, allow_same=f.key == "writer_backend")
                 item["options"] = [value for value, _ in choices]
                 item["option_labels"] = dict(choices)
@@ -265,8 +287,22 @@ def model_choices(cfg: Config, allow_same: bool = False) -> list[tuple[str, str]
     return services.choices(cfg, allow_same)
 
 
+def _draw_model(label: str, value: Any) -> str:
+    value = str(value).strip()
+    if value.partition(":")[0] != "codex_http" and ":" in value:
+        raise ValueError(f"{label}：画图只能用 ChatGPT 订阅的模型，{value} 不行")
+    return value.removeprefix("codex_http:")
+
+
 def _coerce(f: Field, raw: Any, backends: list[str] | None = None) -> Any:
     label = f.label
+    if f.key in DRAW:
+        items = raw.splitlines() if isinstance(raw, str) and f.kind == "lines" else raw
+        if f.kind == "lines":
+            if not isinstance(items, list):
+                raise ValueError(f"{label} 需要是列表")
+            return [m for m in (_draw_model(label, v) for v in items) if m]
+        return _draw_model(label, items)
     if f.kind == "bool":
         if isinstance(raw, bool):
             return raw
@@ -291,7 +327,7 @@ def _coerce(f: Field, raw: Any, backends: list[str] | None = None) -> Any:
         if not isinstance(items, list):
             raise ValueError(f"{label} 需要是列表")
         values = [str(item).strip() for item in items if str(item).strip()]
-        if f.key == "fallback" and (bad := [v for v in values if v.partition(":")[0] not in (backends or BACKENDS)]):
+        if f.key in FALLBACKS and (bad := [v for v in values if v.partition(":")[0] not in (backends or BACKENDS)]):
             raise ValueError(f"{label} 里不认识的后端：{'、'.join(bad)}")
         return values
     if not isinstance(raw, str):
@@ -388,6 +424,41 @@ def _chain(llm) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def chain_state(hub) -> dict[str, list[dict]]:
+    """Per role, how each model in the running chain is doing (FallbackLLM.state): which answered
+    last, which is cooling down after running out, the last error. Keyed by role (focus, writer,
+    backend); a role on a single model has one entry."""
+    from .llm.usage import MeteredLLM
+    def unwrap(llm):
+        while isinstance(llm, MeteredLLM):
+            llm = llm.llm
+        return llm
+    focus = getattr(hub, "focus", None) if hub is not None else None
+    agent = getattr(hub, "agent", None) if hub is not None else None
+    roles = {"focus": unwrap(focus.llm) if focus else None, "writer": unwrap(focus.writer) if focus else None,
+             "backend": unwrap(agent.llm) if agent else None}
+    out = {}
+    for role, llm in roles.items():
+        if llm is None:
+            continue
+        state = getattr(llm, "state", None)
+        out[role] = state() if state else [{"name": str(getattr(llm, "name", "")), "cooling": 0, "error": "",
+                                            "error_ago": None, "ok_ago": None, "last": True}]
+    if agent is not None:                   # drawing has no chain object: draw.DRAWN keeps what happened
+        from .tools.draw import DRAWN
+        now, models = time.time(), services.draw_models(agent.cfg)
+        newest = max(models, key=lambda m: DRAWN.get(m, {}).get("ok", 0.0))
+        out["draw"] = []
+        for m in models:
+            seen = DRAWN.get(m, {"ok": 0.0, "failed": 0.0, "error": ""})
+            bad = seen["failed"] > seen["ok"]
+            out["draw"].append({"name": f"codex_http:{m}", "cooling": 0, "error": seen["error"] if bad else "",
+                                "error_ago": round(now - seen["failed"]) if bad else None,
+                                "ok_ago": round(now - seen["ok"]) if seen["ok"] else None,
+                                "last": m == newest and bool(seen["ok"])})
+    return out
+
+
 def models_overview(cfg: Config, hub=None) -> list[dict]:
     """Which model does what right now — read from the running objects when the bridge has them,
     so the panel shows what is actually answering, not only what the config says."""
@@ -411,11 +482,11 @@ def models_overview(cfg: Config, hub=None) -> list[dict]:
                  "keys": ["wechat.vision", "llm.backend", "llm.fallback"]})
     if cfg.agent.draw_memes:
         from .llm import codex_http
-        model = cfg.llm.draw_model or cfg.llm.focus_model or cfg.llm.codex_model or "gpt-6-luna"
         from .focus.tools import _can_draw
-        rows.append({"role": "画图", "models": [f"codex_http:{model}" if codex_http.available() else "codex_cli"],
+        drawing = [f"codex_http:{m}" for m in services.draw_models(cfg)] if codex_http.available() else []
+        rows.append({"role": "画图", "models": [*drawing, "codex_cli"],
                      "note": "" if _can_draw() else "没有 ChatGPT 登录（codex login），先不画",
-                     "keys": ["llm.draw_model"]})
+                     "keys": ["llm.draw_model", "llm.draw_fallback"]})
     if cfg.agent.web_access:
         from .tools.deepseek_search import SEARCH_MODEL
         engines = [name for name, on in (("bocha", cfg.secret("BOCHA_API_KEY")), ("tavily", cfg.secret("TAVILY_API_KEY")),

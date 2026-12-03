@@ -20,7 +20,7 @@ from .base import LLM, LLMError
 
 log = logging.getLogger(__name__)
 HARD = re.compile(r"\b(?:401|402|403)\b|insufficient[ _]balance|invalid api key|unauthori[sz]ed|"
-                  r"not logged in|quota|usage limit|rate limit", re.I)
+                  r"not logged in|quota|usage limit|rate limit|额度", re.I)
 BACKEND_ERRORS = (LLMError, TimeoutError, OSError, httpx.TransportError)
 
 
@@ -31,6 +31,8 @@ class FallbackLLM:
         self.backends = backends
         self.cooldown = cooldown
         self.open_until: dict[int, float] = {}
+        self.failed: dict[int, tuple[float, str]] = {}    # last error per backend (wall clock, message)
+        self.answered: dict[int, float] = {}              # last success per backend (wall clock)
         self.name = backends[0].name
         self.last_used = self.name
         self.last_reasoning = ""
@@ -52,11 +54,10 @@ class FallbackLLM:
             except BACKEND_ERRORS as error:
                 message = f"{backend.name}: {type(error).__name__}: {error}"[:400]
                 errors.append(message)
-                if HARD.search(str(error)):
-                    self.open_until[i] = time.monotonic() + self.cooldown
+                self._failed(i, error)
                 log.warning("LLM backend failed, trying next: %s", message)
                 continue
-            self.open_until.pop(i, None)
+            self._answered(i)
             self.last_used = backend.name
             self.last_reasoning = getattr(backend, "last_reasoning", "") or ""
             self.last_usage = getattr(backend, "last_usage", {}) or {}
@@ -75,14 +76,37 @@ class FallbackLLM:
             text = await see(system, prompt, images)
         except BACKEND_ERRORS as error:
             message = f"{primary.name}: {type(error).__name__}: {error}"[:400]
-            if HARD.search(str(error)):
-                self.open_until[0] = time.monotonic() + self.cooldown
+            self._failed(0, error)
             log.warning("LLM image backend failed, trying text fallback: %s", message)
             return await self._complete(system, prompt, [message], start=1)
+        self._answered(0)
         self.last_used, self.last_errors = primary.name, []
         self.last_reasoning = getattr(primary, "last_reasoning", "") or ""
         self.last_usage = getattr(primary, "last_usage", {}) or {}
         return text
+
+    def _failed(self, i: int, error: BaseException):
+        self.failed[i] = (time.time(), f"{type(error).__name__}: {error}"[:300])
+        if HARD.search(str(error)):          # out of balance / quota, bad key: skip it for a while
+            self.open_until[i] = time.monotonic() + self.cooldown
+
+    def _answered(self, i: int):
+        self.open_until.pop(i, None)
+        self.answered[i] = time.time()
+
+    def state(self) -> list[dict]:
+        """What the console shows next to each model: cooling down, last error, last answer."""
+        now, mono = time.time(), time.monotonic()
+        out = []
+        for i, backend in enumerate(self.backends):
+            failed_at, error = self.failed.get(i, (0.0, ""))
+            answered_at = self.answered.get(i, 0.0)
+            out.append({"name": backend.name, "cooling": max(0, round(self.open_until.get(i, 0) - mono)),
+                        "error": error if failed_at > answered_at else "",
+                        "error_ago": round(now - failed_at) if failed_at > answered_at else None,
+                        "ok_ago": round(now - answered_at) if answered_at else None,
+                        "last": backend.name == self.last_used and bool(answered_at)})
+        return out
 
     def supports_tools(self) -> bool:
         return any(hasattr(b, "chat") for b in self.backends)
@@ -98,9 +122,10 @@ class FallbackLLM:
                 message = await backend.chat(messages, tools)
             except BACKEND_ERRORS as error:
                 errors.append(f"{backend.name}: {error}"[:300])
-                if HARD.search(str(error)):
-                    self.open_until[i] = time.monotonic() + self.cooldown
+                self._failed(i, error)
+                log.warning("LLM backend failed, trying next: %s", errors[-1])
                 continue
+            self._answered(i)
             self.last_used = backend.name
             self.last_reasoning = getattr(backend, "last_reasoning", "") or ""
             self.last_usage = getattr(backend, "last_usage", {}) or {}

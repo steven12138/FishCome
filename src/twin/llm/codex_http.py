@@ -50,6 +50,21 @@ def _claims(token: str) -> dict:
         return {}
 
 
+def _which_limit(headers) -> str:
+    """Which window ran out, from the x-codex-* headers: "，5 小时窗口满了，21:30 重置"."""
+    out = ""
+    for key, name in (("primary", "5 小时窗口"), ("secondary", "每周额度")):
+        try:
+            used = float(headers.get(f"x-codex-{key}-used-percent") or 0)
+            reset = float(headers.get(f"x-codex-{key}-reset-at") or 0)
+        except ValueError:
+            continue
+        if used >= 100:
+            when = time.strftime("%m-%d %H:%M" if reset - time.time() > 86400 else "%H:%M", time.localtime(reset))
+            out += f"，{name}满了，{when} 重置" if reset else f"，{name}满了"
+    return out
+
+
 def available() -> bool:
     try:
         tokens = json.loads(auth_path().read_text()).get("tokens") or {}
@@ -215,7 +230,7 @@ class CodexHTTP:
                     if r.status_code >= 400:
                         text = (await r.aread()).decode("utf-8", "replace")[:400]
                         if r.status_code in (404, 429) and "usage" in text.lower():
-                            raise LLMError(f"ChatGPT 订阅额度用完了（{r.status_code}）")
+                            raise LLMError(f"ChatGPT 订阅额度用完了（{r.status_code}{_which_limit(r.headers)}）")
                         raise LLMError(f"codex_http {r.status_code}: {text}")
                     return await self._read_stream(r)
         raise LLMError("codex_http: 登录失效（401），在终端重新运行 codex login")

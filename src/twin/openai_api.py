@@ -267,6 +267,7 @@ class Bridge:
         self.app.get("/api/llm/providers")(self.api_providers)
         self.app.post("/api/llm/providers")(self.api_providers_set)
         self.app.post("/api/llm/providers/test")(self.api_providers_test)
+        self.app.post("/api/llm/ping")(self.api_llm_ping)
         self.app.get("/api/wechat/sandbox")(self.api_wechat_sandbox)
         self.app.post("/api/wechat/sandbox")(self.api_wechat_sandbox_action)
         self.app.get("/api/wechat/qr.png")(self.api_wechat_qr)
@@ -703,10 +704,31 @@ class Bridge:
             settings.persist(self.cfg.root, {"llm": values})
             self.cfg.llm.providers, self.cfg.llm.services = clean, builtin
             self.cfg.llm.deepseek_model = values.get("deepseek_model", self.cfg.llm.deepseek_model)
-            self.hub.agent.llm = build_llm(self.cfg)
+            self._swap_agent_llm(build_llm(self.cfg))
             if getattr(self.hub, "focus", None) is not None:
                 self.hub.focus.reload_models()
             return self._providers_view()
+        return await self._control(request, act)
+
+    async def api_llm_ping(self, request: Request):
+        """{value: "service:model"}: one tiny real call, to see that it answers and how fast. Errors come
+        back as {ok: true, answered: false, error} so the console can show them next to the model."""
+        from .llm import _backend, services
+        async def act(body):
+            value = services.explicit(self.cfg, str(body.get("value") or "").strip(), "fallback")
+            if not value:
+                raise ValueError("没有选模型")
+            ok, why = services.ready(self.cfg, value)
+            if not ok:
+                return {"answered": False, "error": why}
+            started = time.monotonic()
+            try:
+                llm = _backend(self.cfg, value, "", "low")
+                reply = await asyncio.wait_for(llm.complete("只回复一个字：好", "在吗"), 60)
+            except Exception as error:
+                return {"answered": False, "error": f"{type(error).__name__}: {error}"[:300],
+                        "ms": round((time.monotonic() - started) * 1000)}
+            return {"answered": True, "reply": str(reply).strip()[:40], "ms": round((time.monotonic() - started) * 1000)}
         return await self._control(request, act)
 
     async def api_providers_test(self, request: Request):
@@ -1065,14 +1087,25 @@ class Bridge:
         return await self._control(request, act)
 
     async def api_settings(self):
-        return {**settings.describe(self.cfg), "models": settings.models_overview(self.cfg, self.hub)}
+        return {**settings.describe(self.cfg), "models": settings.models_overview(self.cfg, self.hub),
+                "chains": settings.chain_state(self.hub)}
 
     async def api_save_settings(self, request: Request):
         async def act(body):
             result = self.update_settings(body.get("settings", body))
             return {"changed": result.changed, "restart": result.restart, **settings.describe(self.cfg),
-                    "models": settings.models_overview(self.cfg, self.hub)}
+                    "models": settings.models_overview(self.cfg, self.hub), "chains": settings.chain_state(self.hub)}
         return await self._control(request, act)
+
+    def _swap_agent_llm(self, llm):
+        """Put a rebuilt background model inside the agent's existing usage meter, so its calls keep
+        being recorded and everything holding the meter switches on the next call."""
+        from .llm.usage import MeteredLLM
+        meter = self.hub.agent.llm
+        if isinstance(meter, MeteredLLM):
+            meter.llm, meter.name = llm, getattr(llm, "name", "llm")
+        else:
+            self.hub.agent.llm = MeteredLLM(llm, self.store, kind="agent")
 
     def update_settings(self, updates: dict) -> settings.Applied:
         """Validate, save to config.toml, then apply to the running agent."""
@@ -1085,7 +1118,7 @@ class Bridge:
         if self.hub.telegram is not None and any(name.startswith("telegram.") for name in result.changed):
             asyncio.create_task(self.hub.telegram.restart())    # new reply chats / news channels, no restart
         if any(name.startswith("llm.") for name in result.changed):
-            self.hub.agent.llm = llm
+            self._swap_agent_llm(llm)
             focus = getattr(self.hub, "focus", None)
             if focus is not None:
                 focus.reload_models()      # thinking / writing switch on the next call

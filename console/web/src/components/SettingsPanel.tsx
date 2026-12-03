@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { twin, twinBase, refreshTwin, type TwinBlocked, type TwinField, type TwinSettings, type TwinProvider } from '../lib/twin';
 import { ConfirmDialog, errText } from './ui';
+import ModelChains, { CHAIN_KEYS } from './ModelChains';
 
 type Editable = TwinProvider & { api_key?: string; previous_name?: string; modelsText: string; fetched?: string[]; open?: boolean };
 const PRESETS: { label: string; name: string; base_url: string }[] = [
@@ -359,8 +360,13 @@ export default function SettingsPanel() {
 							<section key={s.id} className={card}>
 								<h3 className="mb-1 text-base font-medium">{s.title}</h3>
 								{s.help && <div className="mb-2 text-xs text-base-400">{s.help}</div>}
+								{s.id === 'llm' && (
+									<div className="mt-3 mb-2">
+										<ModelChains fields={s.fields} draft={draft} setValue={setValue} chains={info.chains} drawOn={!!draft['agent_tools.draw_memes']} />
+									</div>
+								)}
 								<div className={`grid gap-x-6 ${s.wide || s.fields.length > 6 ? 'sm:grid-cols-2' : ''}`}>
-									{s.fields.map((f) => {
+									{s.fields.filter((f) => s.id !== 'llm' || !CHAIN_KEYS.has(f.key)).map((f) => {
 										const name = id(s.id, f.key);
 										return (
 											<div key={f.key} className={`py-2 ${f.kind === 'text' || f.kind === 'lines' ? 'sm:col-span-2' : ''}`}>

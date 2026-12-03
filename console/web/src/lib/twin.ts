@@ -212,6 +212,8 @@ export const twin = {
 	saveProviders: (providers: Record<string, unknown>[]) => call('/api/llm/providers', { providers }),
 	testProvider: (body: { name?: string; base_url?: string; api_key?: string }) =>
 		call<{ models: string[]; note?: string }>('/api/llm/providers/test', body),
+	pingModel: (value: string) =>
+		call<{ answered: boolean; reply?: string; error?: string; ms?: number }>('/api/llm/ping', { value }),
 	wechat: () => call<TwinWeChat>('/api/wechat/sandbox'),
 	wechatAction: (body: { action?: string; config?: Record<string, unknown> }) =>
 		call<TwinWeChat>('/api/wechat/sandbox', body),
@@ -239,6 +241,8 @@ export type TwinField = {
 	restart: boolean;
 	options?: string[];
 	option_labels?: Record<string, string>;
+	option_ready?: Record<string, boolean>;
+	implicit?: boolean;
 	min?: number;
 	max?: number;
 };
@@ -357,6 +361,17 @@ export type TwinSettings = {
 	secrets: { llm: boolean | null };
 	problems?: string[];
 	models?: TwinModelRow[];
+	chains?: Record<string, TwinChainState[]>;
+};
+
+// How one model in a running fallback chain is doing (settings.chain_state).
+export type TwinChainState = {
+	name: string;
+	cooling: number;
+	error: string;
+	error_ago: number | null;
+	ok_ago: number | null;
+	last: boolean;
 };
 
 

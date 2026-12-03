@@ -48,49 +48,41 @@ CHAT_TOOLS = {"browse", "chat_history", "list_chats", "open_chat", "search_messa
 # A direct question need not end with "?": Chinese asks with 吗/呢/怎么/为什么… and often omits punctuation.
 
 
-def _flash(cfg, fallback):
-    """Tool calling and writing: the service picked for the main loop ("service:model"), with
-    DeepSeek behind it when that errors or runs out. A service that can't answer at all (no key,
-    not logged in, no CLI) is skipped up front."""
+def _chain(cfg, role: str, effort: str):
+    """The role's models in order ([llm] focus_backend + focus_fallback, writer_backend +
+    writer_fallback), each tried when the one before errors or runs out. One that can't answer at
+    all (no key, not logged in, no CLI) is left out up front. None when nothing is usable."""
     from ..llm import _backend, services
     from ..llm.fallback import FallbackLLM
-    deepseek = (_backend(cfg, "deepseek", cfg.llm.deepseek_model or "deepseek-flash", "none")
-                if cfg.secret("DEEPSEEK_API_KEY") else None)
-    choice = services.explicit(cfg, getattr(cfg.llm, "focus_backend", "") or "deepseek")
-    ok, why = services.ready(cfg, choice)
-    if not ok:
-        log.warning("focus_backend=%s unusable (%s); using deepseek", choice, why)
-        return deepseek or fallback
-    try:
-        primary = _backend(cfg, choice, "", cfg.llm.focus_effort)
-    except Exception as error:
-        log.warning("focus_backend=%s unusable (%s); using deepseek", choice, error)
-        return deepseek or fallback
-    if deepseek is None or primary.name == deepseek.name:
-        return primary
-    return FallbackLLM([primary, deepseek])
+    built = []
+    for value in services.chain(cfg, role):
+        ok, why = services.ready(cfg, value)
+        try:
+            if not ok:
+                raise ValueError(why)
+            llm = _backend(cfg, value, "", effort)
+        except Exception as error:
+            log.warning("%s: %s unusable (%s), skipped", role, value, error)
+            continue
+        if all(b.name != llm.name for b in built):
+            built.append(llm)
+    if not built:
+        return None
+    return built[0] if len(built) == 1 else FallbackLLM(built)
+
+
+def _flash(cfg, fallback):
+    """Tool calling and writing: the main loop's chain; the agent's own model if none of it is usable."""
+    return _chain(cfg, "focus", cfg.llm.focus_effort) or fallback
 
 
 def _writer(cfg, mind):
-    """What writes the words that go out: its own service ("service:model"), with the main loop's
-    models behind it; "" (or a service that can't answer) = the same model as thinking."""
-    from ..llm import _backend, services
-    from ..llm.fallback import FallbackLLM
+    """What writes the words that go out: its own chain; "" (or nothing usable in it) = the same
+    models as thinking."""
     inner = getattr(mind, "llm", mind)          # unwrap the meter
-    choice = services.explicit(cfg, getattr(cfg.llm, "writer_backend", ""))
-    if not choice:
+    if not getattr(cfg.llm, "writer_backend", ""):
         return inner
-    ok, why = services.ready(cfg, choice)
-    if not ok:
-        log.warning("writer_backend=%s unusable (%s); writing with the main loop's model", choice, why)
-        return inner
-    try:
-        primary = _backend(cfg, choice, "", "none")
-    except Exception as error:
-        log.warning("writer_backend=%s unusable (%s); writing with the main loop's model", choice, error)
-        return inner
-    backends = [b for b in getattr(inner, "backends", [inner]) if b is not None and b.name != primary.name]
-    return FallbackLLM([primary, *backends]) if backends else primary
+    return _chain(cfg, "writer", "none") or inner
 
 
 class FocusLoop:

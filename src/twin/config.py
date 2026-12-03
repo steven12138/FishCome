@@ -54,7 +54,13 @@ class LLMConfig:
     focus_model: str = ""         # codex_http model; empty = llm.model or gpt-5.6-luna
     focus_effort: str = "low"     # GPT reasoning for the planner, independent of the writer
     writer_backend: str = ""      # the words that go out: "deepseek" / "codex_http", or "" = same as focus_backend
+    # Backups per role, tried in order when the one before errors ("service:model" each). None = not
+    # set yet: the main loop then falls back to DeepSeek (when there is a key), the writer to the
+    # main loop's chain. `fallback` above is the background role's list.
+    focus_fallback: list[str] | None = None
+    writer_fallback: list[str] | None = None
     draw_model: str = ""          # draw_meme on the subscription; empty = focus_model
+    draw_fallback: list[str] = field(default_factory=list)  # more subscription models to draw with, in order
     # What the owner changed about the built-in services (llm/services.py): {deepseek: {api_key, models}, ...}.
     services: dict = field(default_factory=dict)
     # OpenAI-compatible services the owner added in the console: [{name, base_url, api_key, models: [...]}].

@@ -153,8 +153,52 @@ def view(cfg) -> list[dict]:
     return out
 
 
+ROLES = {"focus": ("focus_backend", "focus_fallback"), "writer": ("writer_backend", "writer_fallback"),
+         "backend": ("backend", "fallback")}
+
+
+def backups(cfg, role: str) -> tuple[list[str], bool]:
+    """A role's backups as "service:model", in order, and whether they are implied (the list was never
+    set, so the old automatic behaviour applies: the main loop falls back to DeepSeek when there is a
+    key, the writer to the main loop's own chain)."""
+    llm = cfg.llm
+    listed = getattr(llm, ROLES[role][1])
+    if listed is not None:
+        return [explicit(cfg, v, "fallback") for v in listed if str(v).strip()], False
+    if role == "focus":
+        return ([f"deepseek:{llm.deepseek_model or 'deepseek-flash'}"] if cfg.secret("DEEPSEEK_API_KEY") else []), True
+    if role == "writer":
+        return chain(cfg, "focus"), True
+    return [], False
+
+
+def chain(cfg, role: str) -> list[str]:
+    """Primary first, then its backups, each once. The writer's chain is empty when it writes with the
+    main loop's model ("" = same as the main loop)."""
+    value = getattr(cfg.llm, ROLES[role][0]) or ("deepseek" if role == "focus" else "")
+    if not value:
+        return []
+    primary = explicit(cfg, value, "backend" if role == "backend" else "focus")
+    rest, _ = backups(cfg, role)
+    return list(dict.fromkeys([primary, *rest]))
+
+
 def in_use(cfg) -> list[str]:
     llm = cfg.llm
     pairs = [(llm.focus_backend, "focus"), (llm.writer_backend, "focus"), (llm.backend, "backend"),
-             *((v, "fallback") for v in llm.fallback)]
+             *((v, "fallback") for v in [*llm.fallback, *(llm.focus_fallback or []), *(llm.writer_fallback or [])])]
     return [explicit(cfg, v, role) for v, role in pairs if v]
+
+
+def draw_models(cfg) -> list[str]:
+    """Subscription models draw_meme tries in order ([llm] draw_model + draw_fallback, bare model
+    names); the `codex exec` CLI comes after them all."""
+    llm = cfg.llm
+    primary = llm.draw_model or llm.focus_model or llm.codex_model or "gpt-6-luna"
+    names = [str(v).strip().removeprefix("codex_http:") for v in [primary, *(llm.draw_fallback or [])]]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def draw_choices(cfg) -> list[tuple[str, str]]:
+    """Drawing only works on the ChatGPT subscription: its models, from the service list."""
+    return [(v, label) for v, label in choices(cfg) if v.startswith("codex_http:")]
