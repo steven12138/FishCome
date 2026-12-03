@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 MAX_ROUNDS = 8
 MAIN = ("focus", "main")
 SCRATCH_BUDGET = 14000      # this session's thinking/tool results; over it, condense and redraw
+AGENDA_SHOWN = 8            # intentions listed in every turn; the rest are counted
 PEOPLE_BUDGET = 1500        # people module
 CHAT_TOOLS = {"browse", "chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
               "pip_install", "python_reset", "draw_meme", "send_meme", "save_meme", "send_image", "note_todo", "done_todo", "postpone_todo",
@@ -308,13 +309,12 @@ class FocusLoop:
         if not self.stream or self.asleep():
             return
         now = time.time()
-        intents = self.stream.relevant(now, key=MAIN, person="", event="activity", recent=[],
-                                       idle=True, include_proactive=True)
+        intents = self.stream.actionable(now)
         if not intents:
             return
-        listed = "\n".join(f"- #{t['id']} [{t['kind']}/{t['trigger']}] {t['text']}" for t in intents[:6])
+        listed = "\n".join(self.describe_intention(t, MAIN, now) for t in intents[:6])
         self.internal(f"换成{activity.label}了（{activity.note}），顺便想起还有这些打算：\n{listed}\n"
-                      "现在合适就去做（open_chat/reply），做完 done_todo；不合适就先放着或 postpone_todo。", None)
+                      + prompts.INTENTION_RECALL, None)
 
     # Free time is the agent's own: on these activities it may read the news, look into what it
     # got curious about in chats, or scroll through groups — or do nothing. One thought in the
@@ -368,9 +368,10 @@ class FocusLoop:
                       + ("\n".join(cues) + "\n" if cues else "")
                       + "看什么、看不看都由你，像人闲下来随手刷一刷：查一两次就够，别为了看而看。"
                         "看到的会记住；真学会了什么就 note_knowledge（source 写自己看的）；"
-                        "看到好玩的、觉得某个人或某个群会感兴趣，就顺手发过去（reply 写下面的 chat 编号，带上链接也行），"
-                        "像刷到东西转给朋友那样；没有就不发。"
-                        "刷到离谱的东西（AI 编的题解、自相矛盾的文章、标题党）可以截一句吐槽给会感兴趣的人。", None)
+                        "看到好玩的、觉得某个人或某个群会感兴趣，就记个打算：note_todo(chat=下面的编号或名字, due=现在, "
+                        "material=你读到的要点和链接)，轮到它时你会去那个聊天看看大家在聊什么，再像刷到东西转给朋友那样发；没有就不记。"
+                        "刷到离谱的东西（AI 编的题解、自相矛盾的文章、标题党）也可以这样记下来，去吐槽给会感兴趣的人。"
+                        "“我的打算”里到了时候的随缘打算（比如偶尔去哪个群分享），也可以趁现在顺手办。", None)
         self.event("leisure", {"activity": activity.kind})
         return True
 
@@ -400,34 +401,85 @@ class FocusLoop:
             return
         if not self.stream:
             return
-        key = self.current or self.mind.focus or MAIN
-        person = key[1] if key != MAIN and not key[1].endswith("@chatroom") else ""
-        intents = self.stream.relevant(
-            now, key=key, person=person, event="idle",
-            recent=self.store.recent(key, 12) if key != MAIN else [],
-            idle=True, include_proactive=True)
+        intents = self.stream.actionable(now)
         self.last_todo_check = now
         if not intents:
             return
-        listed = "\n".join(f"- #{t['id']} [{t['kind']}/{t['trigger']}] {t['text']}" for t in intents[:6])
-        self.internal("空下来了，想起自己还有这些打算：\n" + listed +
-                      "\n能做就去（note_todo 里的目标聊天，用 open_chat/reply），做完 done_todo；"
-                      "暂时不做就 postpone_todo，不做了就 cancel_todo。", None)
+        listed = "\n".join(self.describe_intention(t, MAIN, now) for t in intents[:6])
+        self.internal("空下来了，想起自己还有这些打算：\n" + listed + "\n" + prompts.INTENTION_RECALL, None)
 
     def check_intentions(self, now: float):
-        """Time-triggered intentions due now: claim one attempt and schedule a turn in the target chat."""
+        """Intentions whose time has come take me to their chat: claim one attempt and leave a note
+        there, so the next turn opens that chat with the intention (and what to bring) in hand."""
         if not self.stream or self.busy or self.asleep():
             return
-        for intention in self.stream.due(now)[:3]:
-            target = (intention.get("target_channel") or "", intention.get("target_chat") or "")
+        for item in self.stream.due(now)[:3]:
+            target = (item.get("target_channel") or "", item.get("target_chat") or "")
             key = target if (target[0] or target[1]) else MAIN
-            if not self.stream.claim(intention["id"]):
+            if key != MAIN and not self.tools._allowed(key):
+                # Left alone it would stay due in the past and keep the loop from ever sleeping.
+                self.stream.cancel(item["id"], "这个聊天现在去不了了")
                 continue
-            self.internal_due.setdefault(key, []).append(
-                f"你的打算到点了：{intention['text']}（意图 #{intention['id']}；"
-                "去做，做完 done_todo；做不了 postpone_todo / cancel_todo）")
-            self.event("intention_due", {"id": intention["id"], "chat": list(key),
-                                         "text": intention["text"]})
+            claimed = self.stream.claim(item["id"])
+            if not claimed:
+                continue
+            material = f"\n要带的：{claimed['material']}" if claimed.get("material") else ""
+            again = f"这是第 {claimed['attempts']} 次叫你了，" if claimed["attempts"] > 1 else ""
+            condition = f"（条件：{claimed['condition']}）" if claimed.get("condition") else ""
+            self.internal_due.setdefault(key, []).append(prompts.INTENTION_DUE.format(
+                id=claimed["id"], text=claimed["text"] + condition, material=material, again=again,
+                where="这里" if key != MAIN else "（不在哪个聊天，是你自己的事）"))
+            self.event("intention_due", {"id": claimed["id"], "chat": list(key), "text": claimed["text"]})
+
+    @staticmethod
+    def _span(seconds: float) -> str:
+        seconds = abs(seconds)
+        if seconds < 3600:
+            return f"{max(1, round(seconds / 60))} 分钟"
+        if seconds < 86400:
+            return f"{round(seconds / 3600, 1):g} 小时"
+        return f"{round(seconds / 86400, 1):g} 天"
+
+    def describe_intention(self, item: dict, key, now: float) -> str:
+        """One line of the list: what, where, when, and whether its origin must stay unsaid here."""
+        kind = item["kind"]
+        if kind == "repeat":
+            label = f"反复，至少隔 {self._span(item['every_s'])}" if item.get("every_s") else "反复"
+        elif kind == "when":
+            label = f"条件：{item.get('condition') or '见内容'}"
+        else:
+            label = "一次"
+        target = (item.get("target_channel") or "", item.get("target_chat") or "")
+        if target[0] or target[1]:
+            where = f"「{self.tools._title(target)}」{self.ids.of(target)}" + ("（就是这个聊天）" if target == tuple(key) else "")
+        else:
+            where = "自己的事"
+        when = []
+        if item["status"] == "stalled":
+            when.append(f"叫了 {item.get('attempts') or 0} 次都没做，做不做给个准话（postpone_todo / cancel_todo）")
+        elif item["trigger"] == "time" and item.get("due_ts"):
+            if item["due_ts"] <= now:
+                tries = item.get("attempts") or 0
+                when.append("到点了" + (f"（第 {tries} 次叫我）" if tries > 1 else ""))
+            else:
+                when.append(f"{time.strftime('%m-%d %H:%M', time.localtime(item['due_ts']))} 到点")
+        if kind == "repeat":
+            if item.get("last_done"):
+                since = now - item["last_done"]
+                cooled = not item.get("every_s") or since >= item["every_s"]
+                when.append(f"上次 {self._span(since)}前" + ("，现在可以再做" if cooled else ""))
+            else:
+                when.append("还没做过")
+        else:
+            when.append(f"记了 {self._span(now - item['ts'])}")
+        if item.get("until_ts"):
+            left = item["until_ts"] - now
+            if left < 6 * 3600:
+                when.append(f"{self._span(left)}后过期")
+        source = (item.get("source_channel") or "", item.get("source_chat") or "")
+        secret = "；来源另聊，别在这里提" if source[1] and source != tuple(key) and source != target else ""
+        material = f"；带着：{item['material'][:80]}" if item.get("material") else ""
+        return f"- #{item['id']} [{label}] {item['text']} → {where}；{'；'.join(when)}{material}{secret}"
 
     def tidy_memory(self, now: float):
         """Sleep-time work in the one loop (Letta's sleep-time agent, folded in): when it's quiet,
@@ -507,7 +559,8 @@ class FocusLoop:
             times.append(self.wait_until)
         if self.stream:
             if due := self.stream.next_due(time.time()):
-                times.append(due)
+                # check_intentions runs every round; a due time already past must not become a busy loop.
+                times.append(max(due, time.time() + 5))
         times += [t for k in self.pending if self.pending.get(k) and (t := self.noticed_at(k)) > time.time()]
         life = getattr(self.hub, "life", None)
         if life and getattr(life, "chatting_with", ""):
@@ -526,10 +579,10 @@ class FocusLoop:
             now = time.time()
             if self.wait_until is not None and now >= self.wait_until:
                 self.finish_wait("等待到期")
+            self.check_intentions(now)      # an intention whose time has come is a chat to look at
             due = self.due_chats(now)
             if not due:
                 asleep = self.asleep()
-                self.check_intentions(now)
                 # Asleep, due_chats() stays empty even with internal notes queued: going round again
                 # without awaiting would spin and freeze the whole bridge. Let them wait for waking.
                 if self.internal_due and not asleep:
@@ -753,19 +806,13 @@ class FocusLoop:
             lines.append(f"这个聊天里你想事情的时候又来了 {len(queued)} 条，还没点开看；"
                          "手上这件做完（发言前会先扫一眼）再看，不用为它停下")
         if self.stream:
-            person = key[1] if key != MAIN and not key[1].endswith("@chatroom") else ""
-            intents = self.stream.relevant(
-                time.time(), key=key, person=person, event="turn",
-                recent=self.store.recent(key, 12), include_proactive=(key == MAIN))
+            now = time.time()
+            intents = self.stream.agenda(now, key)
             if intents:
-                lines.append("我还没做完的打算（我自己的意图，不是对方原话；做完用 done_todo）：")
-                for r in intents[:6]:
-                    target = (r.get("target_channel") or "", r.get("target_chat") or "")
-                    where = "" if target == tuple(key) else (
-                        f"；目标 chat={self.ids.of(target)}" if (target[0] or target[1]) else "")
-                    source = (r.get("source_channel") or "", r.get("source_chat") or "")
-                    secret = "；来源另聊，别在这里提" if source and source != tuple(key) else ""
-                    lines.append(f"- #{r['id']} [{r['kind']}/{r['trigger']}] {r['text']}{where}{secret}")
+                lines.append(prompts.AGENDA_HEAD)
+                lines += [self.describe_intention(r, key, now) for r in intents[:AGENDA_SHOWN]]
+                if len(intents) > AGENDA_SHOWN:
+                    lines.append(f"（还有 {len(intents) - AGENDA_SHOWN} 条没列出来，优先级低一些）")
         if key != MAIN and key[1].endswith("@chatroom") and (echo := self.group_echo(key)):
             lines.append(echo)
         active = [other for other, msgs in self.pending.items() if other != key and msgs]
@@ -774,7 +821,8 @@ class FocusLoop:
             names = "、".join(f"「{self.tools._title(o)}」" for o in active[:4])
             capacity += f" 现在还在等你的：{names}。"
         lines.append(capacity)
-        lines.append("现在没有打开聊天；要说话就在 reply 里写 chat 编号" if key == MAIN
+        lines.append("现在没有打开聊天；想去哪个聊天说话，就 reply 写那个聊天的编号或 note_todo 记个打算，"
+                     "会先带你去那边看一眼再说" if key == MAIN
                      else f"当前打开的聊天编号：{self.ids.of(key)}")
         if key != MAIN and self.cfg.wechat.flood_guard and (pace := self.pace(key)):
             lines.append(pace)
@@ -1106,6 +1154,9 @@ class FocusLoop:
         key = self.tools._key(args.get("chat"))
         if reason := self.blocked(key):
             return {"error": reason}, False
+        if tuple(key) != tuple(self.current or MAIN):
+            # Words for another chat are an intention: it takes me there, and I look before I speak.
+            return self.carry_over(key, args), False
         research_query = str(args.get("research_query") or "").strip()[:400]
         research_url = str(args.get("research_url") or "").strip()
         proactive = self.spoke_first(key)
@@ -1152,10 +1203,19 @@ class FocusLoop:
             speech["certainty"] = "think_so"
         act = speech["dialogue_act"]
         why = str(args.get("why_me") or "")
-        if key[1].endswith("@chatroom") and why not in ("叫我", "在说我", "该我说") and not proactive:
+        errand, problem = self.errand(key, args.get("todo"))
+        if why == "办打算" and not errand:
+            return {"error": problem or "why_me=办打算 要填 todo：“我的打算”里那件的编号"}, False
+        if errand:
+            # The writer is told which intention this line is for, and what I meant to bring.
+            speech["errand"] = {"text": errand["text"], "material": errand.get("material") or ""}
+            speech["opener"] = "1"
+        if (key[1].endswith("@chatroom") and why not in ("叫我", "在说我", "该我说") and not errand
+                and not proactive):
             # The model's own answer to "what has this got to do with me": in a group, a line that
             # isn't for me and that I'm only chiming in on stays unsaid, like a person scrolling past.
-            # (Opening a quiet group with something of my own is initiative, not chiming in.)
+            # A reason of my own is an intention made earlier (docs/INTENTIONS.md); opening a quiet
+            # group with something of my own is initiative.
             if not why:
                 return {"error": "群聊里先填 why_me：这事和你有什么关系"}, False
             self.store.trace(self.turn_id, key, "speech", {**speech, "why_me": why, "result": "listen"})
@@ -1247,6 +1307,11 @@ class FocusLoop:
         self.store.turn(key, target, "reply", "preview" if preview else "sent", preview, cue=analyze[:200],
                         turn_id=self.turn_id)
         said = lines + ([content] if content else [])
+        if errand and self.stream:
+            self.stream.fulfilled(errand["id"], how=(said[0] if said else "")[:60])
+            note += f"；打算 #{errand['id']} 记为办了"
+        if promised := self.keep_promise(args.get("promise")):
+            note += f"；{promised}"
         if research_query:
             self.research_followup = key
             name = "web_lookup" if research_url and "web_lookup" in self.tools.allowed() else "web_search"
@@ -1330,6 +1395,75 @@ class FocusLoop:
         if not mine and not theirs:
             return ""
         return f"最近 5 分钟这个聊天：你发了 {mine} 条，别人发了 {theirs} 条（自己掂量会不会刷屏）"
+
+    def errand(self, key, todo) -> tuple[dict | None, str]:
+        """The intention a line is for, if it may be: still open, meant for this chat (or for no chat
+        in particular), and made before this turn began — an earlier commitment, not an excuse
+        invented now to speak up."""
+        if todo in (None, "", 0) or not self.stream:
+            return None, ""
+        try:
+            item = self.stream.get(int(str(todo).lstrip("#")))
+        except (TypeError, ValueError):
+            return None, f"todo 要填“我的打算”里的编号（数字），不是「{todo}」"
+        if not item or item["status"] not in ("pending", "waiting", "active", "stalled"):
+            return None, f"没有还没办的打算 #{todo}（看“我的打算”）"
+        target = (item.get("target_channel") or "", item.get("target_chat") or "")
+        if (target[0] or target[1]) and target != tuple(key):
+            return None, (f"打算 #{item['id']} 是要在{self.ids.of(target)}「{self.tools._title(target)}」做的，"
+                          "不是这个聊天")
+        if item["ts"] >= self.turn_started:
+            return None, (f"打算 #{item['id']} 是这一轮刚记的，不能拿来当这一轮开口的理由；"
+                          "话是不是冲你来的，照实填 why_me")
+        if item["kind"] == "repeat" and item.get("every_s") and item.get("last_done") \
+                and time.time() - item["last_done"] < item["every_s"]:
+            return None, (f"打算 #{item['id']} 上次 {self._span(time.time() - item['last_done'])}前刚做过，"
+                          f"说好至少隔 {self._span(item['every_s'])}；这次别拿它当理由")
+        return item, ""
+
+    def carry_over(self, key, args: dict) -> dict:
+        """reply aimed at a chat other than the one open: don't speak blind. It becomes an intention
+        (or an existing one is brought forward) that opens that chat next, so I see it before I say it."""
+        if not self.stream:
+            return {"error": "现在只能在打开的聊天里说话"}
+        title = self.tools._title(key)
+        errand, _ = self.errand(key, args.get("todo"))
+        if errand is None and args.get("todo"):
+            item = self.stream.get(int(str(args["todo"]).lstrip("#"))) if str(args["todo"]).lstrip("#").isdigit() else None
+            if item and (item.get("target_channel"), item.get("target_chat")) == tuple(key) \
+                    and item["status"] in ("pending", "waiting", "active", "stalled"):
+                errand = item       # made this turn: fine to go and do it, just not here and now
+        if errand:
+            self.stream.postpone(errand["id"], 0, why="现在去办")
+            return {"result": f"还没发：打算 #{errand['id']} 马上会带你去{self.ids.of(key)}「{title}」，"
+                              "到那边看了再说。跟这边的人说的时候别说已经发了/转了。"}
+        aim = str(args.get("speech_intention") or args.get("self_intention") or "说几句").strip()
+        material = "\n".join(x for x in (str(args.get("chat_anlyze") or "").strip(),
+                                         str(args.get("content") or "").strip(),
+                                         str(args.get("research_url") or "").strip()) if x)
+        made = self.tools.intend(f"我打算去「{title}」{aim}"[:200], kind="once", due="现在",
+                                 material=material, target_key=tuple(key))
+        if made.get("error"):
+            return made
+        self.event("carry_over", {"chat": list(key), "id": made["id"]})
+        return {"result": f"还没发：记成打算 #{made['id']} 了，这边看完就会去{self.ids.of(key)}「{title}」，"
+                          "先看看那边在聊什么再说。跟这边的人说的时候别说已经发了/转了。"}
+
+    def keep_promise(self, promise) -> str:
+        """What I just said I'd do later, recorded the moment it went out (unsaid words promise nothing)."""
+        if not promise or not self.stream:
+            return ""
+        if isinstance(promise, str):
+            promise = {"text": promise}
+        if not isinstance(promise, dict) or not str(promise.get("text") or "").strip():
+            return ""
+        made = self.tools.intend(
+            str(promise.get("text")), str(promise.get("chat") or ""), str(promise.get("kind") or "once"),
+            str(promise.get("due") or ""), str(promise.get("every") or ""), str(promise.get("until") or ""),
+            str(promise.get("condition") or ""), str(promise.get("material") or ""))
+        if made.get("error"):
+            return f"答应的事没记上：{made['error']}（用 note_todo 再记一次）"
+        return f"答应的事记成打算 #{made['id']}（{made['target']}）"
 
     def spoke_first(self, key) -> bool:
         """Nobody in this chat was waiting for me: saying something now is starting a conversation."""

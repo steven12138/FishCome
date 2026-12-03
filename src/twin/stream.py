@@ -17,7 +17,6 @@ Each turn gets `context()`; messages that arrive mid-turn are surfaced with
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 
@@ -30,6 +29,15 @@ SUMMARIZE = """下面是一个人这段时间在微信上的思路流水：之�
 KINDS = {"heard": "听到", "said": "说", "did": "在做", "thought": "想", "owner": "本人亲自说"}
 
 
+# Intentions (docs/INTENTIONS.md): what I mean to do in some chat, kept until it is done.
+OPEN = ("pending", "waiting", "active", "stalled")     # not finished yet
+DUE = ("pending", "waiting", "active")                 # may still be woken by the clock
+KINDS_OF_INTENTION = ("once", "repeat", "when")
+ONCE_LIFETIME = 86400.0     # a one-off with no deadline is stale after a day
+RETRY_AFTER = 600.0         # woken but no verdict that turn: wake again after this
+MAX_TRIES = 3               # woken this many times without a verdict: stop waking, ask for one
+
+
 class Stream:
     # Intention fields added to the existing threads table; the old Todo rows keep working.
     THREAD_COLUMNS = (
@@ -38,11 +46,13 @@ class Stream:
         ("source_msg", "TEXT DEFAULT ''"),
         ("target_channel", "TEXT DEFAULT ''"), ("target_chat", "TEXT DEFAULT ''"),
         ("target_person", "TEXT DEFAULT ''"),
-        ("kind", "TEXT DEFAULT 'one_shot'"), ("trigger", "TEXT DEFAULT 'manual'"),
+        ("kind", "TEXT DEFAULT 'once'"), ("trigger", "TEXT DEFAULT 'manual'"),
         ("condition", "TEXT DEFAULT ''"), ("priority", "REAL DEFAULT 3"),
         ("status", "TEXT DEFAULT 'pending'"), ("due_ts", "REAL"), ("until_ts", "REAL"),
         ("attempts", "INTEGER DEFAULT 0"), ("last_attempt", "REAL"),
         ("privacy", "TEXT DEFAULT 'source'"), ("episode_ts", "REAL"),
+        ("material", "TEXT DEFAULT ''"), ("every_s", "REAL"), ("last_done", "REAL"),
+        ("done_count", "INTEGER DEFAULT 0"),
     )
 
     def __init__(self, store, window_chars: int = 3500, summary_chars: int = 900):
@@ -69,6 +79,15 @@ class Stream:
                 "CREATE INDEX IF NOT EXISTS stream_threads_open ON stream_threads(status, due_ts, target_chat)")
             self.store.db.execute(
                 "UPDATE stream_threads SET status='done' WHERE done_ts IS NOT NULL AND status='pending'")
+            # The old kinds: long-term plans are things to do again and again; rules live in memory.
+            db = self.store.db
+            db.execute("UPDATE stream_threads SET kind='once' WHERE kind IN ('one_shot','temporary') OR kind IS NULL")
+            db.execute("UPDATE stream_threads SET kind='repeat' WHERE kind='long_term'")
+            db.execute("UPDATE stream_threads SET kind='when' WHERE kind='conditional'")
+            db.execute("UPDATE stream_threads SET trigger=CASE WHEN due_ts IS NOT NULL THEN 'time' ELSE 'manual' END "
+                       "WHERE trigger NOT IN ('time','manual') OR trigger IS NULL")
+            db.execute("UPDATE stream_threads SET until_ts=coalesce(due_ts, ts) + ? WHERE kind='once' "
+                       "AND until_ts IS NULL AND status IN ('pending','waiting','active','stalled')", (ONCE_LIFETIME,))
 
     # -- writing ----------------------------------------------------------------
     def note(self, kind: str, title: str, text: str, key: tuple[str, str] = ("", ""), ts: float | None = None) -> int:
@@ -86,11 +105,12 @@ class Stream:
 
     THREAD_COLS = ("id, ts, title, text, done_ts, source_channel, source_chat, source_person, source_name, "
                    "source_msg, target_channel, target_chat, target_person, kind, trigger, condition, priority, "
-                   "status, due_ts, until_ts, attempts, last_attempt, privacy, episode_ts")
+                   "status, due_ts, until_ts, attempts, last_attempt, privacy, episode_ts, material, every_s, "
+                   "last_done, done_count")
     THREAD_KEYS = ("id", "ts", "title", "text", "done_ts", "source_channel", "source_chat", "source_person",
                    "source_name", "source_msg", "target_channel", "target_chat", "target_person", "kind",
                    "trigger", "condition", "priority", "status", "due_ts", "until_ts", "attempts",
-                   "last_attempt", "privacy", "episode_ts")
+                   "last_attempt", "privacy", "episode_ts", "material", "every_s", "last_done", "done_count")
 
     @classmethod
     def _thread(cls, row) -> dict:
@@ -98,14 +118,25 @@ class Stream:
 
     def intend(self, text: str, *, title: str = "", source_key: tuple = ("", ""), source_person: str = "",
                source_name: str = "", source_msg: str = "", target_key: tuple = ("", ""),
-               target_person: str = "", kind: str = "one_shot", trigger: str = "manual",
+               target_person: str = "", kind: str = "once", trigger: str = "",
                condition: str = "", priority: float = 3.0, due_ts: float | None = None,
-               until_ts: float | None = None, privacy: str = "source") -> int:
+               until_ts: float | None = None, privacy: str = "source", material: str = "",
+               every_s: float | None = None) -> int:
         """The agent's own intention, not a copy of the request that caused it. It survives turns,
-        chat switches and restarts; completed one-shot intentions stop appearing."""
+        chat switches and restarts. `trigger` follows from `due_ts`: with a time it wakes me in the
+        target chat, without one it waits on my list until I get round to it."""
         text = " ".join(str(text or "").split())[:300]
         if not text:
             return 0
+        kind = {"one_shot": "once", "temporary": "once", "long_term": "repeat",
+                "conditional": "when"}.get(kind, kind)
+        if kind not in KINDS_OF_INTENTION:
+            kind = "once"
+        trigger = "time" if due_ts else "manual"
+        if kind == "once" and until_ts is None:
+            until_ts = (due_ts or time.time()) + ONCE_LIFETIME
+        every_s = float(every_s) if every_s and kind == "repeat" else None
+        material = str(material or "").strip()[:1500]
         source_channel, source_chat = source_key or ("", "")
         target_channel, target_chat = target_key or ("", "")
         row = self.store.db.execute(
@@ -118,21 +149,22 @@ class Stream:
             cur = self.store.db.execute(
                 "INSERT INTO stream_threads (ts, title, text, source_channel, source_chat, source_person, "
                 "source_name, source_msg, target_channel, target_chat, target_person, kind, trigger, condition, "
-                "priority, status, due_ts, until_ts, privacy) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?)",
+                "priority, status, due_ts, until_ts, privacy, material, every_s) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending', ?,?,?,?,?)",
                 (time.time(), title or target_chat or source_chat, text, source_channel, source_chat,
                  source_person, source_name, source_msg, target_channel, target_chat, target_person,
-                 kind, trigger, str(condition or ""), float(priority or 3), due_ts, until_ts, privacy))
+                 kind, trigger, str(condition or ""), float(priority or 3), due_ts, until_ts, privacy,
+                 material, every_s))
         return cur.lastrowid
 
     def promise(self, title: str, text: str, source_key: tuple = ("", ""), target_key: tuple | None = None) -> int:
         """Backward-compatible Todo entry: a one-shot intention made in this chat."""
         return self.intend(text, title=title, source_key=source_key, target_key=target_key or source_key,
-                           kind="one_shot", trigger="manual")
+                           kind="once")
 
     def complete(self, thread_id: int, how: str = "", episode_ts: float | None = None) -> bool:
         row = self.store.db.execute(
-            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status NOT IN ('done','cancelled')",
+            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status IN ('pending','waiting','active','stalled')",
             (int(thread_id),)).fetchone()
         if not row:
             return False
@@ -146,6 +178,25 @@ class Stream:
                   + (f"（{how[:60]}）" if how else ""))
         return True
 
+    def fulfilled(self, thread_id: int, how: str = "") -> bool:
+        """It got done (a line that went out for it, or done_todo). A one-off or a conditional one is
+        finished; a repeating one is recorded and stays, next due after its interval when it has a clock."""
+        intention = self.get(thread_id)
+        if not intention or intention["status"] not in OPEN:
+            return False
+        if intention["kind"] != "repeat":
+            return self.complete(thread_id, how)
+        now = time.time()
+        every = intention["every_s"]
+        due = now + every if intention["trigger"] == "time" and every else None
+        with self.store.db:
+            self.store.db.execute(
+                "UPDATE stream_threads SET status='pending', last_done=?, done_count=coalesce(done_count,0)+1, "
+                "attempts=0, last_attempt=?, due_ts=? WHERE id=?", (now, now, due, int(thread_id)))
+        self.note("thought", intention["title"], f"又做了一次：{intention['text']}"
+                  + (f"（{how[:60]}）" if how else ""))
+        return True
+
     def resolve(self, thread_id: int, how: str = "") -> bool:
         return self.complete(thread_id, how)
 
@@ -156,7 +207,7 @@ class Stream:
 
     def postpone(self, thread_id: int, seconds: float, why: str = "") -> float | None:
         row = self.store.db.execute(
-            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status NOT IN ('done','cancelled')",
+            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status IN ('pending','waiting','active','stalled')",
             (int(thread_id),)).fetchone()
         if not row:
             return None
@@ -164,7 +215,7 @@ class Stream:
         due = time.time() + max(0.0, float(seconds))
         with self.store.db:
             self.store.db.execute(
-                "UPDATE stream_threads SET status='waiting', due_ts=?, attempts=attempts+1, last_attempt=? "
+                "UPDATE stream_threads SET status='waiting', due_ts=?, trigger='time', last_attempt=? "
                 "WHERE id=?", (due, time.time(), int(thread_id)))
         self.note("thought", intention["title"], f"打算晚点再做：{intention['text']}"
                   + (f"（{why[:60]}）" if why else ""))
@@ -172,7 +223,7 @@ class Stream:
 
     def cancel(self, thread_id: int, why: str = "") -> bool:
         row = self.store.db.execute(
-            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status NOT IN ('done','cancelled')",
+            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status IN ('pending','waiting','active','stalled')",
             (int(thread_id),)).fetchone()
         if not row:
             return False
@@ -184,84 +235,75 @@ class Stream:
                   + (f"（{why[:60]}）" if why else ""))
         return True
 
-    def claim(self, thread_id: int, retry_after: float = 600) -> dict | None:
-        """Mark one attempt in progress. If the turn fails, it becomes due again after `retry_after`
-        seconds instead of firing every loop or every message (repeat-execution guard)."""
+    def claim(self, thread_id: int, retry_after: float = RETRY_AFTER) -> dict | None:
+        """Mark one attempt in progress. If that turn ends without a verdict it becomes due again after
+        `retry_after`; after MAX_TRIES wake-ups it stops waking (stalled) and waits on the list for one."""
         row = self.store.db.execute(
             f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status IN ('pending','waiting','active')",
             (int(thread_id),)).fetchone()
         if not row:
             return None
+        intention = self._thread(row)
         now = time.time()
+        if (intention["attempts"] or 0) >= MAX_TRIES:
+            with self.store.db:
+                self.store.db.execute("UPDATE stream_threads SET status='stalled', due_ts=NULL WHERE id=?",
+                                      (int(thread_id),))
+            self.note("thought", intention["title"], f"叫了自己好几次都没做：{intention['text']}")
+            return None
         with self.store.db:
             self.store.db.execute(
-                "UPDATE stream_threads SET status='active', due_ts=?, attempts=attempts+1, last_attempt=? "
+                "UPDATE stream_threads SET status='active', due_ts=?, attempts=coalesce(attempts,0)+1, last_attempt=? "
                 "WHERE id=?", (now + max(30.0, float(retry_after)), now, int(thread_id)))
-        return self._thread(row)
+        intention["attempts"] = (intention["attempts"] or 0) + 1
+        return intention
 
-    @staticmethod
-    def _condition_matches(condition: str, recent: list, target_person: str, current_person: str) -> bool:
-        text = (condition or "").strip()
-        if not text:
-            return True
-        try:
-            data = json.loads(text)
-        except ValueError:
-            data = None
-        if not isinstance(data, dict):
-            return any(text in (m.text or "") for m in recent) if recent else False
-        person = str(data.get("person") or "")
-        contains = str(data.get("contains") or "")
-        if person and not (person == current_person or any(
-                person in (m.sender_id, m.sender_name) for m in recent)):
-            return False
-        if contains and not any(contains in (m.text or "") for m in recent):
-            return False
-        return True
-
-    def relevant(self, now: float, *, key: tuple | None = None, person: str = "", event: str = "turn",
-                 recent: list | None = None, idle: bool = False, include_proactive: bool = False,
-                 limit: int = 12) -> list[dict]:
-        """Structured retrieval: target chat/person, trigger, due time, condition — not embeddings.
-        Another chat's intention is never returned for this chat; source stays internal."""
-        key = tuple(key) if key else ("", "")
-        current_person = person or (key[1] if key and not key[1].endswith("@chatroom") else "")
-        recent = list(recent or [])
+    def sweep(self, now: float | None = None) -> int:
+        """Past their deadline and still open: they didn't happen. Say so once and let them go."""
+        now = now or time.time()
         rows = self.store.db.execute(
-            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE status IN ('pending','waiting','active') "
-            "AND done_ts IS NULL").fetchall()
-        out = []
+            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE status IN ({','.join('?' * len(OPEN))}) "
+            "AND until_ts IS NOT NULL AND until_ts <= ?", (*OPEN, now)).fetchall()
         for row in rows:
             intention = self._thread(row)
-            if intention["until_ts"] and intention["until_ts"] <= now:
-                continue
-            target_key = (intention["target_channel"], intention["target_chat"])
-            target_person = intention["target_person"] or ""
-            source_key = (intention["source_channel"], intention["source_chat"])
-            targeted = bool(target_key[0] or target_key[1] or target_person)
-            if targeted:
-                same_chat = bool(target_key[0] or target_key[1]) and target_key == key
-                same_person = bool(target_person) and (
-                    target_person == current_person
-                    or any(target_person in (m.sender_id, m.sender_name) for m in recent))
-                if not (same_chat or same_person):
-                    continue
-            elif intention["kind"] in ("long_term", "temporary"):
-                if source_key != key:
-                    continue        # a long-term rule stays with the chat/person it was made in
-            elif not (idle or include_proactive or key == ("focus", "main")):
-                continue
-            trigger = intention["trigger"]
-            if trigger == "time" and intention["due_ts"] and intention["due_ts"] > now and not idle:
-                continue            # the scheduler wakes it at the right time
-            if trigger == "event" or intention["kind"] == "conditional":
-                if not self._condition_matches(intention["condition"], recent, target_person, current_person):
-                    continue
-            if trigger == "proactive" and not (idle or include_proactive or key == ("focus", "main")):
-                continue
-            out.append(intention)
-        out.sort(key=lambda i: (-(float(i["priority"] or 3)), i["due_ts"] or float("inf"), i["ts"]))
-        return out[:limit]
+            with self.store.db:
+                self.store.db.execute("UPDATE stream_threads SET status='expired', done_ts=? WHERE id=?",
+                                      (now, intention["id"]))
+            self.note("thought", intention["title"], f"这件没赶上，算了：{intention['text']}")
+        return len(rows)
+
+    def agenda(self, now: float | None = None, key: tuple | None = None) -> list[dict]:
+        """Every intention not finished yet, whatever chat is open — the one list that is always in
+        view. Due or stuck first, then the ones for `key` (the chat open now), then priority, newest."""
+        now = now or time.time()
+        self.sweep(now)
+        rows = self.store.db.execute(
+            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE status IN ({','.join('?' * len(OPEN))}) "
+            "AND done_ts IS NULL", OPEN).fetchall()
+        items = [self._thread(row) for row in rows]
+        key = tuple(key) if key else None
+
+        def order(i):
+            pressing = i["status"] == "stalled" or (i["trigger"] == "time" and i["due_ts"] and i["due_ts"] <= now)
+            here = key is not None and (i["target_channel"], i["target_chat"]) == key
+            return (0 if pressing else 1, 0 if here else 1, -float(i["priority"] or 3), -i["ts"])
+        return sorted(items, key=order)
+
+    def actionable(self, now: float | None = None) -> list[dict]:
+        """The ones waiting on me rather than on the clock: a free moment is when they come to mind.
+        Repeating ones only once their interval since the last time has passed."""
+        now = now or time.time()
+        out = []
+        for i in self.agenda(now):
+            if i["status"] == "stalled":
+                out.append(i)
+            elif i["trigger"] == "time":
+                continue            # the clock wakes those in their own chat
+            elif i["kind"] == "repeat" and i["every_s"] and i["last_done"] and now - i["last_done"] < i["every_s"]:
+                continue            # done recently enough
+            else:
+                out.append(i)
+        return out
 
     def due(self, now: float) -> list[dict]:
         rows = self.store.db.execute(
@@ -306,10 +348,11 @@ class Stream:
         where = f"「{title}」" if title else ""
         return f"{time.strftime('%H:%M', time.localtime(ts))} {KINDS.get(kind, kind)}{where}：{text}"
 
-    def threads(self, days: float = 3) -> list[dict]:
+    def threads(self, days: float | None = None) -> list[dict]:
+        """Open intentions for the console and the old paths (all of them unless `days` is given)."""
         rows = self.store.db.execute(
-            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE status IN ('pending','waiting','active') "
-            "AND done_ts IS NULL AND ts > ? ORDER BY ts", (time.time() - days * 86400,)).fetchall()
+            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE status IN ({','.join('?' * len(OPEN))}) "
+            "AND done_ts IS NULL AND ts > ? ORDER BY ts", (*OPEN, time.time() - days * 86400 if days else 0)).fetchall()
         out = []
         for row in rows:
             intention = self._thread(row)

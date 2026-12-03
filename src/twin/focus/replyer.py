@@ -282,14 +282,13 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
             guidance += "\n【和这里的人定下的规矩，必须照做】\n" + "\n".join(f"- {r}" for r in agreed)
         if own := memory.block("self", "persona"):
             guidance += "\n【我自己的说话规矩】\n" + "\n".join(f"- {r}" for r in own)
-    rules = []
-    if getattr(loop, "stream", None):
-        person = key[1] if not key[1].endswith("@chatroom") else ""
-        rules = [r for r in loop.stream.relevant(
-            time.time(), key=key, person=person, event="turn", recent=agent.store.recent(key, 12))
-            if r["kind"] in ("long_term", "temporary")]
-    if rules:
-        guidance += "\n我答应过/决定一直遵守的：\n" + "\n".join(f"- {r['text']}" for r in rules)
+    # Only the intention this line is for (docs/INTENTIONS.md §8): shown every plan of mine, the
+    # writer took "I'll forward TG posts to SubIT" for something already done ("顺便转发了下").
+    errand = speech.get("errand") or {}
+    if errand.get("text"):
+        act_guide += (f"\n这次是去办我自己的打算：{errand['text']}。"
+                      + (f"\n要带的：{str(errand.get('material'))[:1500]}" if errand.get("material") else "")
+                      + "\n照着说，链接原样带上；别提这件事是谁托的、是从哪个聊天来的。")
     # The @ is a real WeChat mention the channel puts in front of the first message; the writer
     # typing "@名字" too made it show twice ("@Marvin @Marvin 新功能测试一下").
     names = "、".join(f"@{m}" for m in mentions)

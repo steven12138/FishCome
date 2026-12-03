@@ -25,7 +25,8 @@ def _fn(name: str, description: str, properties: dict, required: list[str] | Non
 
 CHAT = {"type": "string", "description": "聊天编号，如 c1；不填就是当前打开的聊天"}
 
-REPLY = _fn("reply", "在一个聊天里发言；先想清社交行为，再把表达意图交给嘴。", {
+REPLY = _fn("reply", ("在当前打开的聊天里发言；先想清社交行为，再把表达意图交给嘴。"
+                     "chat 写了别的聊天时不会直接发：会记成打算，马上带你去那个聊天，看了再说。"), {
     "chat": CHAT,
     "msg_id": {"type": "string", "description": "可选：要回应的那条消息的 msg_id；省略表示在这个聊天里主动说话"},
     "quote": {"type": "boolean", "description": (
@@ -34,12 +35,22 @@ REPLY = _fn("reply", "在一个聊天里发言；先想清社交行为，再把�
     "mention": {"type": "array", "items": {"type": "string"}, "description": (
         "可选，只在群聊：要 @ 的人，写名字或群昵称（拼音也行）。会真的 @ 到人、对方会收到提醒，所以只在"
         "需要叫某个人注意时用：点名回答某人、叫人来看、把东西转给群里某人。顺着聊天接话不用 @；别一次 @ 一堆人。填了就会自动在这条消息最前面 @ 上，content 里不要再写「@名字」，只写要说的话。")},
-    "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "只是能接一句"], "description": (
+    "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "办打算", "只是能接一句"], "description": (
         "群聊必填：这事和你有什么关系。叫我=@你、回复你、点名问你、叫你的名字；"
         "在说我=在聊你、聊你刚说过的话或你做的事；"
         "该我说=有人在问、大家卡在那等一个答案，而你确实知道别人还没说出来的具体东西（顺手说说自己的情况、"
         "附和、补一句感叹都不算）；只是能接一句=话不是冲你来的，你只是觉得可以搭一句。"
+        "办打算=在办“我的打算”里早先记下的一件（填 todo），话不是冲你来的也会发；"
         "选“只是能接一句”这条不会发出去，等于旁听。私聊不用填。")},
+    "todo": {"type": "integer", "description": "可选：这句话是在办“我的打算”里的哪一件（编号）；发出去就记为办了"},
+    "promise": {"type": "object", "description": (
+        "可选：这句话里你答应/决定以后要做、这一轮做不完的事，发出去就记成打算。没有就不填。"
+        "text 写“我打算…”；chat 是在哪做（编号或名字，不填=这个聊天）；kind/due/every/condition 同 note_todo。"),
+        "properties": {"text": {"type": "string"}, "chat": {"type": "string"},
+                       "kind": {"type": "string", "enum": ["once", "repeat", "when"]},
+                       "due": {"type": "string"}, "every": {"type": "string"}, "condition": {"type": "string"},
+                       "material": {"type": "string"}},
+        "required": ["text"]},
     "chat_anlyze": {"type": "string", "description": (
         "用一段话（约 100-200 字）描述局面和事实：谁在跟谁说、聊到哪、你要接的是哪句；"
         "工具查到的事实结论写进来。只写局面/事实，不要写完整答案，不要构想说出口的话。")},
@@ -196,21 +207,22 @@ SAVE_MEME = _fn("save_meme", (
     ["msg_id"])
 
 NOTE_TODO = _fn("note_todo", (
-    "把你自己决定要做的意图记下来（一次性的任务、长期规矩、条件性打算）。写“我打算…”，不要复述对方原话。"
-    "chat=在哪个聊天做（不填=当前聊天，跨聊天也行）；做完用 done_todo。"), {
+    "记一件你自己决定要在某个聊天里做的事（打算）：别人托你的、你答应的、你自己想去做的（包括刷到想分享给谁的东西）。"
+    "写“我打算…”，不要复述对方原话。到点（due）会把你带到那个聊天，你在那边看了再做；不写 due 就一直在“我的打算”里，"
+    "合适时你自己去办。跟某人以后怎么说话的规矩用 edit_memory，不记在这里。"), {
     "text": {"type": "string", "description": "你自己的打算，一句话"},
-    "chat": CHAT,
-    "kind": {"type": "string", "enum": ["one_shot", "temporary", "long_term", "conditional"],
-             "description": "一次性 / 临时 / 长期规矩 / 条件性"},
-    "trigger": {"type": "string", "enum": ["manual", "time", "event", "session", "proactive"],
-                "description": "手动 / 到点 / 事件 / 打开会话 / 主动"},
-    "condition": {"type": "string", "description": "可选：结构化条件，如 {\"person\":\"XY\",\"contains\":\"…\"}"},
-    "due": {"type": "string", "description": "可选：30秒 / 5分钟 / 2小时 / 明天 或具体时间"},
+    "chat": {"type": "string", "description": "在哪个聊天做：编号（c3）或名字（群名/备注/昵称）都行；不填=当前聊天，没打开聊天时不填=自己的事"},
+    "kind": {"type": "string", "enum": ["once", "repeat", "when"],
+             "description": "once 一次性（默认，不写 until 就一天内有效）/ repeat 反复做（配 every）/ when 等某件事发生再做（配 condition）"},
+    "due": {"type": "string", "description": "可选：什么时候叫你去做：现在 / 30秒 / 5分钟 / 2小时 / 明天 / 21:30"},
+    "every": {"type": "string", "description": "repeat 用：多久一次，也是两次之间至少隔多久：偶尔 / 每天 / 半天 / 3小时 / 每周"},
     "until": {"type": "string", "description": "可选：有效期，今天 / 这周 / 7天 / 一直"},
-    "priority": {"type": "number", "description": "1–5，默认 3"},
-    "person": {"type": "string", "description": "可选：目标人物（名字或 wxid）"}}, ["text"])
-DONE_TODO = _fn("done_todo", "完成一件自己的打算（open_threads 里的意图），并留下一条 Episode。",
-                {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
+    "condition": {"type": "string", "description": "when 用：一句话写条件（如“XY 来说话的时候”），你自己判断满没满足"},
+    "material": {"type": "string", "description": "可选：要带过去的具体东西：读到的要点、链接、别人托付的要点"},
+    "priority": {"type": "number", "description": "1–5，默认 3"}}, ["text"])
+DONE_TODO = _fn("done_todo", (
+    "不是靠说话完成的打算办完了（star 仓库、查完资料、画完图）时用；靠 reply 办的（填了 todo）发出去会自动记上。"
+    "反复做的打算会记一次、继续留着。"), {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
 NOTE_KNOWLEDGE = _fn("note_knowledge", (
     "把这次交流里值得以后复用的概念和来源记下来。"
     "familiarity：unknown / heard_of / partial / familiar / expert / misunderstood；写清你理解到哪、来源是谁、兴趣和把握。"
@@ -224,7 +236,7 @@ NOTE_KNOWLEDGE = _fn("note_knowledge", (
     "domain": {"type": "string", "description": "领域，可选"},
     "interest": {"type": "number", "description": "0–1，你对它有多感兴趣"},
     "confidence": {"type": "number", "description": "0–1，你对自己理解的把握"}}, ["topic"])
-POSTPONE_TODO = _fn("postpone_todo", "把一件打算推迟一会儿再做（重新考虑）。",
+POSTPONE_TODO = _fn("postpone_todo", "把一件打算推迟：过 seconds 秒再叫你去它的聊天（现在插不进去、时机不对时用）。",
                     {"id": {"type": "integer"}, "seconds": {"type": "number"},
                      "why": {"type": "string"}}, ["id", "seconds"])
 CANCEL_TODO = _fn("cancel_todo", "取消一件打算（不做了、已经不需要了）。",
@@ -754,38 +766,69 @@ class Toolbox:
     def _stream(self):
         return getattr(self.hub, "stream", None)
 
-    async def note_todo(self, text: str, chat: str = "", kind: str = "one_shot",
-                        trigger: str = "manual", condition: str = "", due: str = "",
-                        until: str = "", priority: float = 3, person: str = ""):
-        """The model accepted a request or made its own plan: persist the intention, not the request text."""
+    def chat_key(self, chat) -> tuple | None:
+        """A chat named by its number (c3) or by name (group name / remark / nickname, as open_chat)."""
+        text = str(chat or "").strip().removeprefix("chat=")
+        if not text:
+            return None
+        key = self.loop.ids.key(text)
+        if key and key != ("focus", "main") and self._allowed(key):
+            return key
+        rows = self.store.db.execute(
+            "SELECT channel, chat, max(ts) FROM messages WHERE json_extract(payload,'$.chat_title') = ? "
+            "OR json_extract(payload,'$.chat_title') LIKE ? OR chat = ? GROUP BY channel, chat "
+            "ORDER BY json_extract(payload,'$.chat_title') = ? DESC, max(ts) DESC LIMIT 5",
+            (text, f"%{text}%", text, text)).fetchall()
+        for channel, found, _ in rows:
+            if channel not in self.store.SYNTHETIC and self._allowed((channel, found)):
+                return (channel, found)
+        return None
+
+    def intend(self, text: str, chat="", kind: str = "once", due: str = "", every: str = "",
+               until: str = "", condition: str = "", material: str = "", priority: float = 3,
+               target_key: tuple | None = None) -> dict:
+        """Persist an intention of mine (note_todo, a reply's promise, a reply meant for another chat)."""
         stream = self._stream()
-        if not stream or not str(text).strip():
-            return {"error": "记不了"}
-        source_key = self.loop.current or ("", "")
-        target_key = self._key(chat) if chat else (
-            source_key if source_key not in (None, ("focus", "main")) else ("", ""))
-        if chat and not target_key:
-            return {"error": f"没有这个聊天编号：{chat}"}
-        recent = [m for m in self.store.recent(source_key, 20) if not m.outgoing] if source_key else []
-        source = recent[-1] if recent else None
-        if not person and target_key and not target_key[1].endswith("@chatroom"):
-            person = target_key[1]
+        if not stream or not str(text or "").strip():
+            return {"error": "记不了：打算是空的"}
+        source_key = tuple(self.loop.current or ("", ""))
+        if target_key is None:
+            if chat:
+                target_key = self.chat_key(chat)
+                if not target_key:
+                    return {"error": f"找不到能去的聊天「{chat}」（编号或名字；不确定就先 list_chats）"}
+            else:
+                target_key = source_key if source_key not in (("", ""), ("focus", "main")) else ("", "")
+        if kind not in ("once", "repeat", "when"):
+            kind = {"one_shot": "once", "long_term": "repeat", "conditional": "when"}.get(kind, "once")
         due_ts = self._when(due) if due else None
-        if due_ts and trigger == "manual":
-            trigger = "time"
-        rule_id = stream.intend(
-            str(text), title=self._title(target_key) if target_key and target_key[1] else "自己",
+        if due and due_ts is None:
+            return {"error": f"看不懂这个时间「{due}」：写 现在 / 30秒 / 5分钟 / 2小时 / 明天 / 21:30"}
+        every_s = self._every(every) if every else None
+        recent = ([m for m in self.store.recent(source_key, 20) if not m.outgoing]
+                  if source_key[1] and source_key != ("focus", "main") else [])
+        source = recent[-1] if recent else None
+        has_target = bool(target_key and target_key[1])
+        new_id = stream.intend(
+            str(text), title=self._title(target_key) if has_target else "自己",
             source_key=source_key,
             source_person=source.sender_id if source else "",
             source_name=source.sender_name if source else "",
             source_msg=source.msg_id if source else "",
-            target_key=target_key, target_person=str(person or ""), kind=kind, trigger=trigger,
+            target_key=target_key if has_target else ("", ""), kind=kind,
             condition=str(condition or ""), priority=float(priority or 3),
-            due_ts=due_ts, until_ts=self._when(until) if until else None)
-        if not rule_id:
-            return {"error": "这条打算是空的"}
-        return {"result": "记下了", "id": rule_id, "kind": kind, "trigger": trigger,
-                "target": self.loop.ids.of(target_key) if target_key and target_key[1] else ""}
+            due_ts=due_ts, until_ts=self._when(until) if until else None,
+            material=str(material or ""), every_s=every_s)
+        if not new_id:
+            return {"error": "记不了：打算是空的"}
+        where = f"{self.loop.ids.of(target_key)}「{self._title(target_key)}」" if has_target else "自己的事"
+        return {"result": "记下了", "id": new_id, "kind": kind, "target": where,
+                "when": ("到点会叫你去那个聊天，在那边看了再做" if due_ts else "随缘：一直在“我的打算”里，合适时自己去办")}
+
+    async def note_todo(self, text: str, chat: str = "", kind: str = "once", due: str = "", every: str = "",
+                        until: str = "", condition: str = "", material: str = "", priority: float = 3):
+        """The model accepted a request or made its own plan: persist the intention, not the request text."""
+        return self.intend(text, chat, kind, due, every, until, condition, material, priority)
 
     async def done_todo(self, id: int, how: str = ""):
         stream = self._stream()
@@ -794,7 +837,7 @@ class Toolbox:
         except (TypeError, ValueError):
             return {"error": "没有这件事"}
         intention = stream.get(tid) if stream else None
-        ok = bool(stream) and stream.complete(tid, str(how or ""))
+        ok = bool(stream) and stream.fulfilled(tid, str(how or ""))
         if ok and intention and getattr(self.loop, "mind", None):
             self.loop.mind.add_episode(f"我办完了：{intention['text']}",
                                        chat=intention.get("title") or "自己")
@@ -975,11 +1018,31 @@ class Toolbox:
         return out or {"error": "说说想回想什么（chat 或 query）"}
 
     @staticmethod
+    def _every(value: str) -> float | None:
+        """How often a repeating intention comes round: 偶尔 / 每天 / 半天 / 3小时 / 每周 / 30分钟."""
+        text = str(value or "").strip().removeprefix("每").removeprefix("隔")
+        named = {"偶尔": 86400, "天": 86400, "一天": 86400, "日": 86400, "半天": 43200, "周": 7 * 86400,
+                 "一周": 7 * 86400, "星期": 7 * 86400, "小时": 3600, "一小时": 3600, "月": 30 * 86400}
+        if text in named:
+            return float(named[text])
+        for suffix, scale in (("分钟", 60), ("小时", 3600), ("天", 86400), ("周", 7 * 86400), ("星期", 7 * 86400)):
+            if text.endswith(suffix):
+                number = text[:-len(suffix)].strip() or "1"
+                number = {"一": "1", "两": "2", "二": "2", "三": "3", "半": "0.5"}.get(number, number)
+                try:
+                    return max(60.0, float(number) * scale)
+                except ValueError:
+                    return None
+        return None
+
+    @staticmethod
     def _when(value: str) -> float | None:
         text = str(value or "").strip()
         if not text or text in ("一直", "永远", "forever"):
             return None
         now = time.time()
+        if text in ("现在", "马上", "立刻", "now"):
+            return now
         local = time.localtime(now)
         if text == "今天":
             return time.mktime((local.tm_year, local.tm_mon, local.tm_mday, 23, 59, 59, 0, 0, -1))

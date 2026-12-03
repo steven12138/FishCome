@@ -73,7 +73,7 @@ src/
 │   │   └── debounce.py      每个聊天的防抖（移植自 MaiBot）
 │   ├── life.py              自己的一天：当前在干嘛（刷手机/科研/上网/吃饭/休息…），由模型选
 │   ├── initiative.py        主动找人聊（只在确认值得时）
-│   ├── stream.py            整个 agent 的一条思路：听到/说了/做了/想了、未完成的打算（todo）
+│   ├── stream.py            整个 agent 的一条思路：听到/说了/做了/想了；打算（stream_threads，见 INTENTIONS.md）
 │   ├── vision.py            图片/表情 → 一行文字描述（按 md5 缓存）
 │   ├── rhythm.py            反应时间、气泡间隔（学自主人的真实节奏）
 │   ├── presence.py          主人通常几点在线（主循环里 presence=false 时不用）
@@ -146,8 +146,9 @@ wxkit/（git 子模块，github.com/steven12138/wxkit）驱动 Linux 微信 4.1.
 
 `run()` 是一个永不结束的协程：
 
+0. 每圈开头先检查到点的打算（`check_intentions`）：到点的会给目标聊天塞一条内部笔记，让它排进待看的聊天。
 1. `due_chats`：所有 pending 且防抖到期、并且"此刻会去看手机"的聊天。排序：正盯着的 > 私聊/@我 > 等得最久的。当前活动会加看手机延迟（`LOOK_DELAY`，比如在科研时看得慢一点）。
-2. 没有到期的：做空闲事——检查到期的打算（todo）、反思写日记、整理记忆、更新表情库和向量索引、闲久了想找人聊（`maybe_urge`）——然后睡到下一个截止时间或被唤醒。
+2. 没有到期的：做空闲事——反思写日记、整理记忆、更新表情库和向量索引、闲久了想找人聊（`maybe_urge`）——然后睡到下一个截止时间或被唤醒。
 3. 有：`take(chat)` 取出这批消息，`mind.open(chat, batch)` 把屏幕切到这个聊天，跑一次 `turn`。之后刷新这个聊天里人的档案、保存上下文。
 
 `internal(text, chat)` 让 Life / Initiative / 控制台以"内部念头"的方式要求看一眼某个聊天（或 `MAIN`：不开聊天，只是想事情）。
@@ -164,7 +165,7 @@ wxkit/（git 子模块，github.com/steven12138/wxkit）驱动 Linux 微信 4.1.
 | episodes | 今天发生的事：五段式摘要（话题/背景/进展/待办/约定）+ 新的片段笔记 | 超预算时折叠（一次 LLM 调用） |
 | screen | 打开的聊天，从 Store 原样渲染（`HH:MM:SS[msg_id:…][说话人]内容`） | 切换聊天时重画 |
 | scratch | 这次会话的思考、工具调用与结果、新来的行 | 离开聊天时压成一条片段笔记 + 事实，清空 |
-| tail | 现在：时间、在干嘛、心情、相关知识、手边的表情包、其他聊天的横幅、本聊天排队中的条数、未完成的打算 | 每次请求 |
+| tail | 现在：时间、在干嘛、心情、相关知识、手边的表情包、其他聊天的横幅、本聊天排队中的条数、“我的打算”清单（全部未办完的，不按当前聊天筛） | 每次请求 |
 
 聊天在提示词里用短编号 `c1、c9…`（`ChatIds`），工具参数都用它。
 
@@ -193,7 +194,7 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 
 ### 5.5 发言管线（`reply` → `replyer.write` → `speak`）
 
-1. **reply 参数**：planner 填的是"意图"而不是原话——`chat_anlyze`（对局面的分析）、`other_intention / self_intention / speech_intention`、`dialogue_act`、`cognitive_mode`、`stance`、`effort`、`target_length`、`certainty`、`why_me`，可选 `content`（必须原样发的代码/链接）、`attach_emoji`、`research_query`、`after_reply`。
+1. **reply 参数**：planner 填的是"意图"而不是原话——`chat_anlyze`（对局面的分析）、`other_intention / self_intention / speech_intention`、`dialogue_act`、`cognitive_mode`、`stance`、`effort`、`target_length`、`certainty`、`why_me`（含“办打算”）、可选 `todo`（在办哪条打算，发出去即记为办了）、`promise`（这句话里答应以后做的事，发出去即记成打算）、`content`（必须原样发的代码/链接）、`attach_emoji`、`research_query`、`after_reply`。`chat` 写了别的聊天时不发送，转成打算，下一轮在那个聊天里看了再说。
 2. **群聊关系闸**：群里 `why_me` 必须是 `叫我 / 在说我 / 该我说` 之一才发；`只是能接一句` → 记为"旁听"，不发。主动开场不受此限。
 3. **主动开场**（`spoke_first`）：没人在等时不允许"先说一句再去查"；要先查完、确认有意思才开口，writer 会拿到查到的东西。
 4. **writer**（`replyer.py`）：只看目标聊天最近几句、planner 的分析与意图、主人真实说过的话（风格样例）、群里的常用梗、相关知识（回答类才给），以及 humanize 规则；按"一行一条消息"输出。输出为空 = 决定不说。
@@ -206,6 +207,7 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 - `Life.run` 一直有一个"当前活动"（刷手机、科研、上网、游戏、吃饭、休息；`never_sleeps` 时不睡），用完就问模型下一件做什么（参考时间、主人作息、最近做过什么、兴趣、待看消息数）。
 - 换活动时：主循环收到 `activity_changed`（想起还没做完的打算）和 `leisure`（空闲时刷新闻/查好奇的事，限频：一天 12 次、间隔 25 分钟）。
 - `Initiative.consider` 在拿起手机等时刻给主循环一个内部念头："想想要不要主动找谁聊"，候选来自主人真实的亲近联系人和关系记忆；是否发、发什么仍由主循环决定，计入每日上限。
+- 打算（`stream_threads`、`note_todo`）按 [INTENTIONS.md](INTENTIONS.md) 设计：打算是"去别处做事"的唯一通道（空闲时刷到想分享的、别人托的、自己答应的都先记成打算，到点把主循环带到目标聊天），清单常驻上下文，一次性/反复/条件三类各有生命周期。改这一块之前先看那份文档。
 
 ---
 
