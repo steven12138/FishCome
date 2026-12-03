@@ -35,26 +35,18 @@ REPLY = _fn("reply", ("在当前打开的聊天里发言；先想清社交行为
     "mention": {"type": "array", "items": {"type": "string"}, "description": (
         "可选，只在群聊：要 @ 的人，写名字或群昵称（拼音也行）。会真的 @ 到人、对方会收到提醒，所以只在"
         "需要叫某个人注意时用：点名回答某人、叫人来看、把东西转给群里某人。顺着聊天接话不用 @；别一次 @ 一堆人。填了就会自动在这条消息最前面 @ 上，content 里不要再写「@名字」，只写要说的话。")},
+    "chat_anlyze": {"type": "string", "description": (
+        "用一段话（约 100-200 字）描述局面和事实：谁在跟谁说、聊到哪、你要接的是哪句；"
+        "工具查到的事实结论写进来。只写局面/事实，不要写完整答案，不要构想说出口的话。")},
+    "other_intention": {"type": "string", "description": "对方想干什么：问问题 / 开玩笑 / 分享 / 求帮忙 / 只是说话…"},
     "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "办打算", "只是能接一句"], "description": (
-        "群聊必填：这事和你有什么关系。叫我=@你、回复你、点名问你、叫你的名字；"
+        "群聊必填：照你上面 chat_anlyze / other_intention 写的局面来判断，这事和你有什么关系。叫我=@你、回复你、点名问你、叫你的名字；"
         "在说我=在聊你、聊你刚说过的话或你做的事；"
         "该我说=有人在问、大家卡在那等一个答案，而你确实知道别人还没说出来的具体东西（顺手说说自己的情况、"
         "附和、补一句感叹都不算）；只是能接一句=话不是冲你来的，你只是觉得可以搭一句。"
         "办打算=在办“我的打算”里早先记下的一件（填 todo），话不是冲你来的也会发；"
         "选“只是能接一句”这条不会发出去，等于旁听。私聊不用填。")},
     "todo": {"type": "integer", "description": "可选：这句话是在办“我的打算”里的哪一件（编号）；发出去就记为办了"},
-    "promise": {"type": "object", "description": (
-        "可选：这句话里你答应/决定以后要做、这一轮做不完的事，发出去就记成打算。没有就不填。"
-        "text 写“我打算…”；chat 是在哪做（编号或名字，不填=这个聊天）；kind/due/every/condition 同 note_todo。"),
-        "properties": {"text": {"type": "string"}, "chat": {"type": "string"},
-                       "kind": {"type": "string", "enum": ["once", "repeat", "when"]},
-                       "due": {"type": "string"}, "every": {"type": "string"}, "condition": {"type": "string"},
-                       "material": {"type": "string"}},
-        "required": ["text"]},
-    "chat_anlyze": {"type": "string", "description": (
-        "用一段话（约 100-200 字）描述局面和事实：谁在跟谁说、聊到哪、你要接的是哪句；"
-        "工具查到的事实结论写进来。只写局面/事实，不要写完整答案，不要构想说出口的话。")},
-    "other_intention": {"type": "string", "description": "对方想干什么：问问题 / 开玩笑 / 分享 / 求帮忙 / 只是说话…"},
     "self_intention": {"type": "string", "description": "你自己此刻想干什么、什么态度：想认真答 / 只想接一句 / 觉得好笑 / 不想做 / 想逗他…"},
     "speech_intention": {"type": "string", "description": "这句话想达到什么目的（不是内容）：回答核心 / 调侃回去 / 拒绝 / 换话题…"},
     "dialogue_act": {"type": "string", "enum": ["answer", "partial_answer", "acknowledge", "reaction", "joke",
@@ -79,6 +71,14 @@ REPLY = _fn("reply", ("在当前打开的聊天里发言；先想清社交行为
     "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"],
                     "description": "篇幅兜底；优先听 target_length"},
     "content": {"type": "string", "description": "可选，只放必须一字不差发出的东西：代码、运行结果/报错原文、链接。普通的话不要放这里（会由你的嘴来说）"},
+    "promise": {"type": "object", "description": (
+        "可选：这句话里你答应/决定以后要做、这一轮做不完的事，发出去就记成打算。没有就不填。"
+        "text 写“我打算…”；chat 是在哪做（编号或名字，不填=这个聊天）；kind/due/every/condition 同 note_todo。"),
+        "properties": {"text": {"type": "string"}, "chat": {"type": "string"},
+                       "kind": {"type": "string", "enum": ["once", "repeat", "when"]},
+                       "due": {"type": "string"}, "every": {"type": "string"}, "condition": {"type": "string"},
+                       "material": {"type": "string"}},
+        "required": ["text"]},
     "attach_emoji": {"type": "string", "description": "可选：说完再跟一张表情包：写状态里的编号（如 #12），或想表达的情绪/画面，例如“开心”“委屈捂脸”"},
     "after_reply": {"type": "string", "enum": ["continue", "wait"],
                     "description": "发完之后：wait（默认）结束本轮或按 wait_seconds 稍后再看；continue 继续思考和调用工具"},
@@ -191,19 +191,27 @@ SEND_IMAGE = _fn("send_image", (
 SEND_MEME = _fn("send_meme", (
     "从你的表情包库发一张表情到聊天，可以单独发（不用先说话）。库里是各个群里大家发过的表情、你收藏的图、你自己画的图。"
     "闲聊、接梗、回个情绪、不知道说啥的时候，一张贴切的表情常常比一句话自然。"
-    "按状态里的编号发最准；也可以写想表达的画面/情绪，挑最贴的一张。库里没合适的就 draw_meme 画。"), {
+    "两种发法，跟人一样：顺手发——状态里“常用的”有合适的，直接写编号；慢慢挑——先 browse_memes 打开表情面板看图，"
+    "挑好再用编号发。不写编号只写反应时，会先打开表情面板让你看了再挑，不会盲发。"
+    "别人点名要某种表情（“来点最难绷的”）就按那种反应去翻，别只找画着自己的图。库里没合适的就 draw_meme 画。"), {
     "chat": CHAT,
     "id": {"type": "integer", "description": "可选：表情包编号（状态里“手边的表情包”）"},
-    "mood": {"type": "string", "description": "可选：想表达的心情/状态，如 开心、无语、累、馋、摆烂"},
-    "query": {"type": "string", "description": "可选：画面/梗，例如 瘫在键盘前、猫猫震惊、被塞进箱子"},
+    "mood": {"type": "string", "description": "可选：想表达的反应，用大家聊天时会说的词，如 笑死、难绷、无语、震惊、装傻、摆烂"},
+    "query": {"type": "string", "description": "可选：场合或画面，例如 被调侃时装傻、看到离谱发言、猫猫震惊；不用写“鱼”“肥鱼”"},
     "caption": {"type": "string", "description": "可选：一句配文；大多数时候不配"}}, [])
+BROWSE_MEMES = _fn("browse_memes", (
+    "打开表情面板慢慢翻：这一页的表情拼成一张图给你看（每格左上角是编号），同时列出每张什么时候用。"
+    "状态里“常用的”没有合适的、想好好挑一张、或者别人点名要某种表情时用；看完挑一张用 send_meme(id=…) 发，"
+    "这页没有就 page 翻下一页，都不合适就不发。"), {
+    "feeling": {"type": "string", "description": "可选：想表达的反应，用聊天时会说的词，如 难绷、笑死、无语、震惊、装傻；写了就把最贴的排在前面"},
+    "page": {"type": "integer", "description": "可选：第几页，默认 1"}}, [])
 SAVE_MEME = _fn("save_meme", (
     "把聊天里一张你觉得好用的表情或群里的图存进自己的表情包库（偷图），以后用 send_meme 发。"
     "别人发的表情本来就会自动进库；特别喜欢、想记住什么时候用的，或者群里一张好玩的图片，用这个收藏，写上自己的用法。"
     "别人私聊里的照片不收。"), {
     "chat": CHAT,
     "msg_id": {"type": "string", "description": "那条表情/图片消息的 msg_id"},
-    "note": {"type": "string", "description": "你自己的用法备注：什么情况下发它，比如“被说胖的时候”“装傻”"}},
+    "note": {"type": "string", "description": "什么时候用：适合接什么话、表达什么反应，比如“被说胖的时候装傻”“看到离谱发言，难绷”；写场合和语气，别写只有那个群懂的外号或私梗"}},
     ["msg_id"])
 
 NOTE_TODO = _fn("note_todo", (
@@ -276,7 +284,7 @@ CATALOG: dict[str, dict] = {
                "words": "代码 程序 运行 执行 报错 计算 算 数学 方程 矩阵 特征值 统计 数据 乘 除 积分 python 脚本 函数"},
     "social": {"tools": ["list_chats", "open_chat", "search_messages"], "about": "看别的聊天、跨聊天搜消息、去别的聊天说话",
                "words": "别的聊天 群 问问 帮我问 转告 告诉 那边 搜 找 消息 聊天记录"},
-    "creative": {"tools": ["draw_meme", "send_meme", "save_meme"], "about": "画梗图、发/收藏表情包", "words": "画 图 梗图 表情包 p图 画面 表情 贴图"},
+    "creative": {"tools": ["draw_meme", "send_meme", "browse_memes", "save_meme"], "about": "画梗图、发/收藏表情包", "words": "画 图 梗图 表情包 p图 画面 表情 贴图"},
 }
 # Deeper tools: loaded by a real signal (python reported a missing module / broken env).
 DEEP = {"python_env": ["pip_install", "python_reset"]}
@@ -316,7 +324,7 @@ class Toolbox:
         self.session_stack = None
 
     ALL = {f["function"]["name"]: f for f in [REPLY, WAIT, CHAT_HISTORY, LIST_CHATS, OPEN_CHAT, SEARCH, WEB_SEARCH,
-                                                WEB_LOOKUP, PYTHON, PIP, PY_RESET, DRAW, SEND_IMAGE, SEND_MEME,
+                                                WEB_LOOKUP, PYTHON, PIP, PY_RESET, DRAW, SEND_IMAGE, SEND_MEME, BROWSE_MEMES,
                                                 SAVE_MEME,
                                                 NOTE_TODO, DONE_TODO,
                                                 POSTPONE_TODO, CANCEL_TODO, NOTE_KNOWLEDGE, TELL_OWNER, RECALL,
@@ -338,7 +346,7 @@ class Toolbox:
         if self.cfg.agent.draw_memes and _can_draw():
             names.add("draw_meme")
         if hasattr(self.hub.channels.get("wechat"), "send_image"):
-            names |= {"send_meme", "save_meme"}
+            names |= {"send_meme", "browse_memes", "save_meme"}
         if self.cfg.wechat.cat_mode_enabled:
             names.add("cat_mode")
         from .. import news
@@ -353,7 +361,7 @@ class Toolbox:
         if "draw_meme" in allowed:
             shown.append("draw_meme")       # don't make drawing wait behind a capability switch
         if "send_meme" in allowed:
-            shown += ["send_meme", "save_meme"]     # a sticker is as immediate as a line of text
+            shown += ["send_meme", "browse_memes", "save_meme"]     # a sticker is as immediate as a line of text
         if "cat_mode" in allowed and self.loop.current and self.loop.current[0] == "wechat":
             shown.append("cat_mode")
         if "read_news" in allowed:
@@ -634,7 +642,29 @@ class Toolbox:
         cue = " ".join(x for x in (str(mood or ""), str(query or "")) if x).strip()
         if not int(id or 0) and not cue:
             return {"error": "写状态里的表情包编号，或者想表达的画面/情绪"}
+        if not int(id or 0) and self.cfg.wechat.native_vision_reply:
+            # No number: look before sending, like opening the sticker panel.
+            panel = await self.browse_memes(cue)
+            if "error" not in panel:
+                panel["result"] = "还没发：先打开了表情面板（图在下面），看了挑一张再用 send_meme(id=…) 发；都不合适就不发"
+            return panel
         return await self.shelf_send(key, int(id or 0), cue, str(caption or ""))
+
+    async def browse_memes(self, feeling: str = "", page: int = 1):
+        """The sticker panel, one page at a time, as a picture the main loop looks at."""
+        shelf = self.loop.shelf
+        items, pages = shelf.browse(str(feeling or ""), int(page or 1))
+        if not items:
+            return {"error": "表情库里现在没有能发的（刚发过的歇着，标了别用的不出现）"}
+        page = min(max(1, int(page or 1)), pages)
+        shown = self.loop.show_image(shelf.contact_sheet(items), f"表情面板第 {page}/{pages} 页（每格左上角是编号）")
+        out = {"result": f"表情面板第 {page}/{pages} 页" + ("，图在下面" if shown else "（这次看不到图，只有文字）"),
+               "items": [shelf.line(m) for m in items],
+               "next": "看图挑一张用 send_meme(id=…) 发" + (f"；这页没有就 browse_memes(page={page + 1})" if page < pages else "")
+                       + "；都不合适就不发"}
+        self.store.trace(self.loop.turn_id, self._key(""), "meme_browse",
+                         {"feeling": feeling, "page": page, "pages": pages, "ids": [m["id"] for m in items]})
+        return out
 
     async def shelf_send(self, key, meme_id: int = 0, cue: str = "", caption: str = "") -> dict:
         from pathlib import Path
@@ -645,10 +675,14 @@ class Toolbox:
                 return {"error": f"库里没有 #{meme_id}"}
             others = []
         else:
-            found = shelf.search(cue, 4)
-            if not found:
-                return {"error": "库里没有贴这个的表情包；换个说法找，或者 draw_meme 画一张，或者就用文字"}
-            meme, others = found[0], found[1:]
+            context = [f"{'我' if m.outgoing else (m.sender_name or '?')}: {(m.text or '')[:80]}"
+                       for m in self.store.recent(key, 6)]
+            meme, others, why = await shelf.choose(self.loop.memory.llm, cue, context)
+            self.store.trace(self.loop.turn_id, key, "meme_pick", {
+                "cue": cue, "picked": meme["id"] if meme else 0, "why": why,
+                "others": [m["id"] for m in others]})
+            if meme is None:
+                return {"error": f"库里没有贴「{cue[:30]}」的表情包（{why}）；换个说法找，或者 draw_meme 画一张，或者就用文字"}
         image = Path(meme["path"]).resolve()
         try:
             image.relative_to((self.cfg.data_dir / "media").resolve())
@@ -662,6 +696,8 @@ class Toolbox:
         if sent in ("sent", "preview"):
             shelf.used(meme["id"])
         out = {"result": sent, "id": meme["id"], "description": meme["description"][:120]}
+        if meme.get("note"):
+            out["for"] = meme["note"]
         if others:
             out["also_fits"] = [shelf.line(m) for m in others]
         return out

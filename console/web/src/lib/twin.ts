@@ -197,6 +197,11 @@ export const twin = {
 	timeline: (since = 0) => call<{ seq: number; events: any[] }>(`/api/brain/timeline?since=${since}&limit=400`),
 	focusState: () => call<any>('/api/focus/state'),
 	stream: () => call<any>('/api/stream'),
+	memes: () => call<any>('/api/memes'),
+	setMemeNote: (id: number, note: string) => call('/api/memes', { id, note }),
+	deleteMeme: (id: number) => call('/api/memes', { id, delete: true }),
+	renoteMeme: (id: number) => call<{ note: string; note_by: string }>('/api/memes', { id, renote: true }),
+	memeImage: (path: string) => `${twinBase()}${path}`,
 	ackAlert: (id?: number) => call('/api/alerts/ack', id === undefined ? {} : { id }),
 	engage: (k: Key, minutes: number) =>
 		call<{ engaged_until: number | null }>('/api/engage', { ...k, minutes }),
@@ -380,7 +385,7 @@ export type TwinChainState = {
 // /api/inbox also tells the bridge that someone is watching, which makes it hold new messages.
 
 type State = { inbox: TwinInbox | null; error: string; online: boolean; selected: Key | null; tab: string };
-const TAB_IDS = ['chats', 'loop', 'life', 'memory', 'initiative', 'wechat', 'status', 'settings'];
+const TAB_IDS = ['chats', 'loop', 'life', 'memory', 'memes', 'initiative', 'wechat', 'telegram', 'status', 'settings'];
 const hashTab = () => {
 	const hash = typeof location !== 'undefined' ? location.hash.replace('#', '') : '';
 	return TAB_IDS.includes(hash) ? hash : 'chats';

@@ -11,18 +11,20 @@ import SettingsPanel from './components/SettingsPanel';
 import LifePanel from './components/LifePanel';
 import LoopPanel from './components/LoopPanel';
 import MemoryPanel from './components/MemoryPanel';
+import MemesPanel from './components/MemesPanel';
 import InitiativePanel from './components/InitiativePanel';
 import WeChatPanel from './components/WeChatPanel';
 import TelegramPanel from './components/TelegramPanel';
 import SetupWizard from './components/SetupWizard';
 import TakeoverPrompt from './components/TakeoverPrompt';
 
-type Tab = 'chats' | 'loop' | 'life' | 'memory' | 'initiative' | 'wechat' | 'telegram' | 'status' | 'settings';
+type Tab = 'chats' | 'loop' | 'life' | 'memory' | 'memes' | 'initiative' | 'wechat' | 'telegram' | 'status' | 'settings';
 const TABS: [Tab, string][] = [
 	['chats', '会话'],
 	['loop', '主循环'],
 	['life', '日常'],
 	['memory', '记忆'],
+	['memes', '表情'],
 	['initiative', '主动'],
 	['wechat', '微信'],
 	['telegram', 'Telegram'],
@@ -274,6 +276,7 @@ export default function App() {
 				<div className="min-h-0 flex-1 overflow-y-auto">
 					{tab === 'life' && <LifePanel />}
 					{tab === 'memory' && <MemoryPanel />}
+					{tab === 'memes' && <MemesPanel />}
 					{tab === 'initiative' && <InitiativePanel />}
 					{tab === 'wechat' && <WeChatPanel />}
 					{tab === 'telegram' && <TelegramPanel />}

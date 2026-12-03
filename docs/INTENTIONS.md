@@ -67,7 +67,7 @@
 | `status` | 现有，**取值扩充** | `pending / waiting / active / stalled / done / cancelled / expired` |
 | `due_ts` | 现有 | 下次到点时间（`time` 触发）；`repeat` 每做一次会往后推 |
 | `until_ts` | 现有 | 期限；过了就 `expired` |
-| `attempts, last_attempt` | 现有 | 被叫醒去做的次数（`claim` 时 +1），超过上限转 `stalled` |
+| `attempts, last_attempt` | 现有 | 连着被叫醒却没给结论的次数（`claim` 时 +1，`postpone` 清零），超过上限转 `stalled` |
 | `privacy, episode_ts` | 现有 | 不变 |
 | `material` | **新增** TEXT | 要带过去的东西：读到的要点、链接、别人托付的原话要点。目标聊天那一轮直接拿它说 |
 | `every_s` | **新增** REAL | `repeat` 的频率（秒）。有 `due_ts` 时是"每隔多久叫醒一次"，没有时是"至少隔多久再做"（冷却，防刷屏） |
@@ -92,7 +92,7 @@
    │  (time 触发且到点)          │                     │ repeat 办成一次（推 due、清 attempts）
    │                            │ postpone_todo        │
    ▼                            ▼                     │
- active ──claim 超过 3 次──► stalled          waiting（到点后同 pending）
+ active ──连着 3 次叫了没结论──► stalled          waiting（到点后同 pending）
    │  (叫醒去做；10 分钟内没结论就再到点)       │
    │                                         │ 清单里标"拖了 N 次，给个准话"
    ├── reply(todo=id) 发出 / done_todo ──► done（once/when）
@@ -101,7 +101,7 @@
 ```
 
 - `claim`：`attempts+1`，`status=active`，`due_ts=现在+600`（10 分钟内这一轮没给结论就再叫一次）。`attempts` 超过 `MAX_TRIES=3` → `stalled`，`due_ts=NULL`，不再自动叫醒，只留在清单上等模型 `postpone/cancel/done`。
-- `postpone_todo`：`status=waiting`，`due_ts=现在+秒数`，**不加** `attempts`（推迟是明确的决定，不算失败）。
+- `postpone_todo`：`status=waiting`，`due_ts=现在+秒数`，`attempts` **清零**（推迟是明确的决定，和办了、不做了一样算给了准话；`stalled` 只留给叫了不理的）。
 - 过期清扫：每次取清单（`agenda`）时顺手把 `until_ts <= now` 的未结束行标 `expired`，并写一条 stream `thought`："这件没赶上：…"。
 
 ---
@@ -222,7 +222,7 @@ note_todo(text, chat?, kind?, due?, every?, until?, condition?, material?, prior
 ### 7.3 其他
 
 - `done_todo(id, how)` → `Stream.fulfilled`（repeat 记一次不关闭；要彻底不做用 `cancel_todo`）。描述改成"不是靠发言完成的打算（star 仓库、查完资料、画完图）办完时用；发言办成的会自动记上"。
-- `postpone_todo(id, seconds, why)`：不加 `attempts`。
+- `postpone_todo(id, seconds, why)`：`attempts` 清零。
 - `cancel_todo` 不变。
 
 ---
@@ -347,6 +347,8 @@ sandbox 小号现有数据的一次性修正（实施第 1 步上线后手动跑
 - `errand()` 额外校验反复打算的冷却：`every_s` 内办过的不能再拿来当开口理由（频率上限是事实性约束，防止群里变话多）。
 - `reply` 写了别的聊天并带 `todo`：不新建打算，直接把那条提前到现在（`postpone(id, 0)`），下一轮在目标聊天里办。
 - MAIN 状态里的提示改成"想去哪个聊天说话，就 reply 写那个编号或 note_todo，会先带你去那边看一眼"。
+- 控制台：`/api/stream` 的 `open_threads` 用 `agenda()`（和 agent 看到的顺序一致），另加 `closed_threads`（`history()`，最近三天结束的）；“日常”页右栏顶上的 `IntentionsCard` 显示它们。
+- 2026-12-03 改：`postpone` 把 `attempts` 清零。原来只是不加，看过群、判断不合适而推迟的那几次也会累计，SubIT 的 #2 推迟两三次就会卡住，卡住后再推迟，下次一到点又立刻卡住。
 - `list_todos` 没有做：打算很少，清单最多显示 8 条已经够。
 - 2026-12-03 数据修正：#6、#7 取消；#2 改为 `repeat`、`every_s=86400`，文本并入 Telegram。
 

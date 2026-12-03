@@ -53,7 +53,7 @@ STAGE_TITLES = {
     "tool": "工具调用", "tool_result": "工具结果",
     "delivery": "发送", "delivery_skipped": "发送跳过",
     "turn_end": "本轮结束", "error": "错误", "cat_voice_retry": "猫娘语气重写", "self_review": "发送前自审", "llm_call": "模型调用", "core_request": "这轮看到的东西", "core_step": "想和动作", "core_fallback": "改用普通流程", "voice": "按本人口吻改写",
-    "planner_request": "看到的上下文（一份）", "planner_response": "想法和动作", "reply_request": "嘴：写出要说的话",
+    "meme_pick": "挑表情", "planner_request": "看到的上下文（一份）", "planner_response": "想法和动作", "reply_request": "嘴：写出要说的话",
 }
 
 
@@ -109,6 +109,8 @@ def format_stage(stage: dict) -> str:
         lines += ["**raw output**", "```text", _clip(p.get("raw", "")), "```"]
     elif name == "planner_request":
         lines.append(f"- 第 {p.get('round', 0) + 1} 轮 · 可用工具：{', '.join(p.get('tools', []))}")
+        if p.get("memes"):
+            lines.append(f"- 推荐的表情：{'、'.join(f'#{i}' for i in p['memes'])}")
         for m in p.get("messages", []):
             role = {"system": "设定", "user": "看到的", "assistant": "我", "tool": "工具结果"}.get(m.get("role"), m.get("role"))
             body = m.get("content") or ""
@@ -117,13 +119,16 @@ def format_stage(stage: dict) -> str:
                                                for c in m["tool_calls"])
             lines += [f"**{role}**", "```text", _clip(body, 8000), "```"]
     elif name == "planner_response":
-        lines.append(f"- 用时 {p.get('seconds')}s")
+        lines.append(f"- 用时 {p.get('seconds')}s" + (f" · 模型 {p['model']}" if p.get("model") else ""))
+        for error in p.get("fallback_errors") or []:
+            lines.append(f"- 先试了但失败：{_clip(error, 200)}")
         if p.get("content"):
             lines += ["```text", _clip(p["content"]), "```"]
         for c in p.get("calls", []):
             lines.append(f"- → `{c.get('name')}` {_clip(c.get('args', ''), 1200)}")
     elif name == "reply_request":
-        lines.append(f"- 篇幅 {p.get('style')} · 参考本人原话 {p.get('examples', 0)} 条{' · 猫娘' if p.get('cat_mode') else ''}")
+        lines.append(f"- 篇幅 {p.get('style')} · 参考本人原话 {p.get('examples', 0)} 条{' · 猫娘' if p.get('cat_mode') else ''}"
+                     + (f" · 模型 {p['writer']}" if p.get("writer") else ""))
         lines += ["**局面分析**", "```text", _clip(p.get("analyze", "")), "```"]
         lines += ["**嘴的输出**", "```text", _clip(p.get("raw", "")), "```"]
         for line in p.get("lines", []):
@@ -254,6 +259,9 @@ class Bridge:
         self.app.post("/api/blacklist")(self.api_blacklist_set)
         self.app.get("/api/life")(self.api_life)
         self.app.get("/api/media/{name}")(self.api_media)
+        self.app.get("/api/memes")(self.api_memes)
+        self.app.post("/api/memes")(self.api_memes_set)
+        self.app.get("/api/memes/{meme_id}/image")(self.api_meme_image)
         self.app.get("/api/stream")(self.api_stream)
         self.app.post("/api/alerts/ack")(self.api_ack_alert)
         self.app.post("/api/dry_run")(self.api_dry_run)
@@ -985,12 +993,65 @@ class Bridge:
             self.store.ack_alert(int(body["id"]) if body.get("id") is not None else None)
         return await self._control(request, act)
 
+    def _shelf(self):
+        focus = getattr(self.hub, "focus", None)
+        return getattr(focus, "shelf", None)
+
+    async def api_memes(self):
+        """The sticker shelf: what was received in chats, kept on purpose, or drawn."""
+        shelf = self._shelf()
+        if shelf is None:
+            return {"memes": [], "available": False}
+        from .focus.emoji import SOURCES
+        items = shelf.listing()
+        return {"available": True, "sources": SOURCES, "rest_hours": 6,
+                "memes": [{k: v for k, v in m.items() if k != "path"} | {"image": f"/api/memes/{m['id']}/image"}
+                          for m in items]}
+
+    async def api_memes_set(self, request: Request):
+        async def act(body):
+            shelf = self._shelf()
+            if shelf is None:
+                raise ValueError("表情库还没准备好")
+            meme_id = int(body["id"])
+            if body.get("delete"):
+                files = shelf.remove(meme_id)
+                if files is None:
+                    raise ValueError(f"没有表情 #{meme_id}")
+                return {"deleted": meme_id, "files": files}
+            if body.get("renote"):
+                meme = shelf.get(meme_id)
+                if not meme:
+                    raise ValueError(f"没有表情 #{meme_id}")
+                notes = await shelf.annotate(self.hub.focus.memory.llm, [meme], overwrite=True)
+                if meme_id not in notes:
+                    raise ValueError("模型这次没写出来，稍后再试")
+                return {"id": meme_id, "note": notes[meme_id], "note_by": "ai"}
+            if not shelf.set_note(meme_id, str(body.get("note") or "")):
+                raise ValueError(f"没有表情 #{meme_id}")
+            return {"id": meme_id}
+        return await self._control(request, act)
+
+    async def api_meme_image(self, meme_id: int):
+        """A shelf picture by id; only files inside data/media are served."""
+        shelf = self._shelf()
+        meme = shelf.get(int(meme_id)) if shelf else None
+        if not meme:
+            return Response(status_code=404)
+        media = (self.cfg.data_dir / "media").resolve()
+        path = Path(meme["path"]).resolve()
+        if media not in path.parents or not path.is_file():
+            return Response(status_code=404)
+        return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
+
     async def api_stream(self, limit: int = 150):
         """The agent's single train of thought: summary, open promises and the raw recent entries."""
         stream = self.hub.stream
         rows = self.store.db.execute(
             "SELECT id, ts, kind, title, text FROM stream ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)).fetchall()
-        return {"summary": stream.summary(), "open_threads": stream.threads(),
+        # Intentions in the order the agent sees them (docs/INTENTIONS.md §6), and the ones that ended lately.
+        return {"summary": stream.summary(), "open_threads": stream.agenda(), "closed_threads": stream.history(),
+                "now": time.time(),
                 "in_context": len(stream.recent()),
                 "entries": [{"id": i, "ts": ts, "kind": k, "chat": t, "text": x} for i, ts, k, t, x in reversed(rows)]}
 

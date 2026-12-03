@@ -69,7 +69,7 @@ src/
 │   │   ├── humanize.py      去 AI 腔的写作规则（只告诉 writer，不改它的输出）
 │   │   ├── memory.py        长期记忆：记忆流、想起来的事、人物档案、心情/温度、知识、规矩块、日记
 │   │   ├── embed.py         本地向量（fastembed + bge-small-zh，ONNX，关掉空转）
-│   │   ├── emoji.py         表情包库 Shelf：群里收的 / 收藏的 / 自己画的
+│   │   ├── emoji.py         表情包库 Shelf：群里收的 / 收藏的 / 自己画的；“什么时候用”由后台模型按聊天上下文总结；两种发法：顺手发状态里常用的（按编号），或 browse_memes 打开表情面板（带编号的拼图，进主循环上下文）慢慢挑；attach_emoji 只写情绪时由后台模型看拼图挑
 │   │   └── debounce.py      每个聊天的防抖（移植自 MaiBot）
 │   ├── life.py              自己的一天：当前在干嘛（刷手机/科研/上网/吃饭/休息…），由模型选
 │   ├── initiative.py        主动找人聊（只在确认值得时）
@@ -148,7 +148,7 @@ wxkit/（git 子模块，github.com/steven12138/wxkit）驱动 Linux 微信 4.1.
 
 0. 每圈开头先检查到点的打算（`check_intentions`）：到点的会给目标聊天塞一条内部笔记，让它排进待看的聊天。
 1. `due_chats`：所有 pending 且防抖到期、并且"此刻会去看手机"的聊天。排序：正盯着的 > 私聊/@我 > 等得最久的。当前活动会加看手机延迟（`LOOK_DELAY`，比如在科研时看得慢一点）。
-2. 没有到期的：做空闲事——反思写日记、整理记忆、更新表情库和向量索引、闲久了想找人聊（`maybe_urge`）——然后睡到下一个截止时间或被唤醒。
+2. 没有到期的：做空闲事——反思写日记、整理记忆、更新表情库和向量索引、给还没写“什么时候用”的表情补上（每 5 分钟 10 张，后台模型看它在聊天里被发出来时前后的话；你在控制台写的不覆盖）、闲久了想找人聊（`maybe_urge`）——然后睡到下一个截止时间或被唤醒。
 3. 有：`take(chat)` 取出这批消息，`mind.open(chat, batch)` 把屏幕切到这个聊天，跑一次 `turn`。之后刷新这个聊天里人的档案、保存上下文。
 
 `internal(text, chat)` 让 Life / Initiative / 控制台以"内部念头"的方式要求看一眼某个聊天（或 `MAIN`：不开聊天，只是想事情）。
@@ -165,7 +165,7 @@ wxkit/（git 子模块，github.com/steven12138/wxkit）驱动 Linux 微信 4.1.
 | episodes | 今天发生的事：五段式摘要（话题/背景/进展/待办/约定）+ 新的片段笔记 | 超预算时折叠（一次 LLM 调用） |
 | screen | 打开的聊天，从 Store 原样渲染（`HH:MM:SS[msg_id:…][说话人]内容`） | 切换聊天时重画 |
 | scratch | 这次会话的思考、工具调用与结果、新来的行 | 离开聊天时压成一条片段笔记 + 事实，清空 |
-| tail | 现在：时间、在干嘛、心情、相关知识、手边的表情包、其他聊天的横幅、本聊天排队中的条数、“我的打算”清单（全部未办完的，不按当前聊天筛） | 每次请求 |
+| tail | 现在：时间、在干嘛、心情、相关知识、手边的表情包（常用的 10 张 + 贴别人最近几句的 3 张，每张写“什么时候用”）、其他聊天的横幅、本聊天排队中的条数、“我的打算”清单（全部未办完的，不按当前聊天筛） | 每次请求 |
 
 聊天在提示词里用短编号 `c1、c9…`（`ChatIds`），工具参数都用它。
 
@@ -194,7 +194,7 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 
 ### 5.5 发言管线（`reply` → `replyer.write` → `speak`）
 
-1. **reply 参数**：planner 填的是"意图"而不是原话——`chat_anlyze`（对局面的分析）、`other_intention / self_intention / speech_intention`、`dialogue_act`、`cognitive_mode`、`stance`、`effort`、`target_length`、`certainty`、`why_me`（含“办打算”）、可选 `todo`（在办哪条打算，发出去即记为办了）、`promise`（这句话里答应以后做的事，发出去即记成打算）、`content`（必须原样发的代码/链接）、`attach_emoji`、`research_query`、`after_reply`。`chat` 写了别的聊天时不发送，转成打算，下一轮在那个聊天里看了再说。
+1. **reply 参数**：planner 填的是"意图"而不是原话——`chat_anlyze`（对局面的分析）、`other_intention / self_intention / speech_intention`、`dialogue_act`、`cognitive_mode`、`stance`、`effort`、`target_length`、`certainty`、`why_me`（含“办打算”）、可选 `todo`（在办哪条打算，发出去即记为办了）、`promise`（这句话里答应以后做的事，发出去即记成打算）、`content`（必须原样发的代码/链接）、`attach_emoji`、`research_query`、`after_reply`。`chat` 写了别的聊天时不发送，转成打算，下一轮在那个聊天里看了再说。参数顺序有讲究：`why_me` 排在 `chat_anlyze`、`other_intention` 后面，模型按顺序生成参数，先分析局面再判断"这话和我有没有关系"。原来排在前面，它会先凭第一印象标"只是能接一句"，分析里明明写着"在调侃我"，话还是被闸门丢掉。
 2. **群聊关系闸**：群里 `why_me` 必须是 `叫我 / 在说我 / 该我说` 之一才发；`只是能接一句` → 记为"旁听"，不发。主动开场不受此限。
 3. **主动开场**（`spoke_first`）：没人在等时不允许"先说一句再去查"；要先查完、确认有意思才开口，writer 会拿到查到的东西。
 4. **writer**（`replyer.py`）：只看目标聊天最近几句、planner 的分析与意图、主人真实说过的话（风格样例）、群里的常用梗、相关知识（回答类才给），以及 humanize 规则；按"一行一条消息"输出。输出为空 = 决定不说。
@@ -283,7 +283,7 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
   - 主循环与状态：`/api/focus/state`、`/api/brain/timeline`、`/api/stream`、`/api/turn`、`/api/status`、`/api/usage`、`/api/life`
   - 记忆：`/api/memory_blocks`、`/api/memory_tidy`、`/api/remember`
   - 设置：`/api/settings`（GET 描述、POST 应用 + 写回 config.toml；模型切换类热生效，其余标注"需重启"）
-- **前端**：`console/web/src`（React + Vite + Tailwind）——`App.tsx`（顶栏：桌面通知、自动发送/审批、在线状态；首次设置向导）、`ChatList/ChatPanel`（会话）、`LoopPanel`（主循环时间线 + 当前上下文）、`LifePanel`（日常）、`MemoryPanel`（规矩块）、`InitiativePanel`（主动）、`WeChatPanel`、`TelegramPanel`、`StatusPanel`（用量、通道）、`SettingsPanel`（模型服务、各页设置）、`TakeoverPrompt`、`TurnChain`。改完 `npm run build`，桥直接提供。
+- **前端**：`console/web/src`（React + Vite + Tailwind）——`App.tsx`（顶栏：桌面通知、自动发送/审批、在线状态；首次设置向导）、`ChatList/ChatPanel`（会话）、`LoopPanel`（主循环时间线 + 当前上下文）、`LifePanel`（日常；`IntentionsCard` 显示打算：顺序和 agent 每轮看到的一样，含状态、类型、到点/过期、要带的内容、谁提的，以及最近三天结束的）、`MemoryPanel`（规矩块）、`InitiativePanel`（主动）、`WeChatPanel`、`TelegramPanel`、`StatusPanel`（用量、通道）、`SettingsPanel`（模型服务、各页设置）、`TakeoverPrompt`、`TurnChain`。改完 `npm run build`，桥直接提供。
 
 **发送模式**：`dry_run`（全局审批）/ 每个聊天的 send_mode / 接管（静音）/ 主人刚说过话的暂停，都在 Hub 和 `blocked()` 里统一生效。审批模式下 agent 的话变成 preview 草稿，由主人在控制台发或丢。
 

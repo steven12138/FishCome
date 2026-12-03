@@ -55,7 +55,6 @@ class FallbackLLM:
                 message = f"{backend.name}: {type(error).__name__}: {error}"[:400]
                 errors.append(message)
                 self._failed(i, error)
-                log.warning("LLM backend failed, trying next: %s", message)
                 continue
             self._answered(i)
             self.last_used = backend.name
@@ -86,11 +85,28 @@ class FallbackLLM:
         return text
 
     def _failed(self, i: int, error: BaseException):
-        self.failed[i] = (time.time(), f"{type(error).__name__}: {error}"[:300])
+        """One log line when a backend starts being skipped, not one per call: with the quota gone,
+        every chain (main loop, writer, background) used to warn on every single request."""
+        now = time.monotonic()
+        name = self.backends[i].name
+        message = f"{type(error).__name__}: {error}"[:300]
+        before = self.failed.get(i, (0.0, ""))
+        self.failed[i] = (time.time(), message)
         if HARD.search(str(error)):          # out of balance / quota, bad key: skip it for a while
-            self.open_until[i] = time.monotonic() + self.cooldown
+            was_open = self.open_until.get(i, 0) > now
+            self.open_until[i] = now + self.cooldown
+            if not was_open and self.answered.get(i, 0) >= before[0]:
+                log.warning("LLM %s 用不了（%s），接下来 %d 分钟先用后面的模型", name, message[:160],
+                            round(self.cooldown / 60))
+            else:
+                log.debug("LLM %s still failing: %s", name, message)
+        elif before[1] != message or time.time() - before[0] > 60:
+            log.warning("LLM %s 这次失败了，换下一个：%s", name, message[:200])
 
     def _answered(self, i: int):
+        name = self.backends[i].name
+        if self.failed.get(i, (0.0, ""))[0] > self.answered.get(i, 0.0):
+            log.info("LLM %s 恢复了", name)
         self.open_until.pop(i, None)
         self.answered[i] = time.time()
 
@@ -123,11 +139,12 @@ class FallbackLLM:
             except BACKEND_ERRORS as error:
                 errors.append(f"{backend.name}: {error}"[:300])
                 self._failed(i, error)
-                log.warning("LLM backend failed, trying next: %s", errors[-1])
                 continue
             self._answered(i)
             self.last_used = backend.name
             self.last_reasoning = getattr(backend, "last_reasoning", "") or ""
             self.last_usage = getattr(backend, "last_usage", {}) or {}
+            self.last_errors = errors
             return message
+        self.last_errors = errors
         raise LLMError(" | ".join(errors) or "no backend with tool calling available")

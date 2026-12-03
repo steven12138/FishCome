@@ -213,9 +213,11 @@ class Stream:
             return None
         intention = self._thread(row)
         due = time.time() + max(0.0, float(seconds))
+        # "Not now" is a verdict, like done or cancel: the count of calls left unanswered starts over.
+        # (Counting looked-and-postponed calls would stall an "偶尔" intention after a few busy evenings.)
         with self.store.db:
             self.store.db.execute(
-                "UPDATE stream_threads SET status='waiting', due_ts=?, trigger='time', last_attempt=? "
+                "UPDATE stream_threads SET status='waiting', due_ts=?, trigger='time', attempts=0, last_attempt=? "
                 "WHERE id=?", (due, time.time(), int(thread_id)))
         self.note("thought", intention["title"], f"打算晚点再做：{intention['text']}"
                   + (f"（{why[:60]}）" if why else ""))
@@ -237,7 +239,8 @@ class Stream:
 
     def claim(self, thread_id: int, retry_after: float = RETRY_AFTER) -> dict | None:
         """Mark one attempt in progress. If that turn ends without a verdict it becomes due again after
-        `retry_after`; after MAX_TRIES wake-ups it stops waking (stalled) and waits on the list for one."""
+        `retry_after`; after MAX_TRIES wake-ups in a row with no verdict (postpone resets the count) it
+        stops waking (stalled) and waits on the list for one."""
         row = self.store.db.execute(
             f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE id=? AND status IN ('pending','waiting','active')",
             (int(thread_id),)).fetchone()
@@ -361,6 +364,13 @@ class Stream:
             intention["todo"] = intention["text"]
             out.append(intention)
         return out
+
+    def history(self, days: float = 3, limit: int = 20) -> list[dict]:
+        """Intentions that ended lately — done, cancelled or expired — newest first, for the console."""
+        rows = self.store.db.execute(
+            f"SELECT {self.THREAD_COLS} FROM stream_threads WHERE status IN ('done','cancelled','expired') "
+            "AND done_ts > ? ORDER BY done_ts DESC LIMIT ?", (time.time() - days * 86400, limit)).fetchall()
+        return [self._thread(row) for row in rows]
 
     def _upto(self) -> int:
         row = self.store.db.execute("SELECT v FROM stream_state WHERE k='summary_upto'").fetchone()

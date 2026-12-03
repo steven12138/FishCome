@@ -43,7 +43,7 @@ SCRATCH_BUDGET = 14000      # this session's thinking/tool results; over it, con
 AGENDA_SHOWN = 8            # intentions listed in every turn; the rest are counted
 PEOPLE_BUDGET = 1500        # people module
 CHAT_TOOLS = {"browse", "chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
-              "pip_install", "python_reset", "draw_meme", "send_meme", "save_meme", "send_image", "note_todo", "done_todo", "postpone_todo",
+              "pip_install", "python_reset", "draw_meme", "send_meme", "browse_memes", "save_meme", "send_image", "note_todo", "done_todo", "postpone_todo",
               "cancel_todo", "note_knowledge", "edit_memory", "remember", "feel", "cat_mode", "tell_owner", "recall",
               "discover_tools", "read_news"}
 # A direct question need not end with "?": Chinese asks with 吗/呢/怎么/为什么… and often omits punctuation.
@@ -111,6 +111,7 @@ class FocusLoop:
         from .emoji import Shelf
         self.shelf = Shelf(self.store, self.cfg.data_dir / "media", self.embedder)
         self.shelf_stocked = 0.0
+        self.shelf_noted = 0.0         # last time a few stickers got their "when to use" written
         try:
             self.shelf.stock()              # what's already in the chats, before the first turn
         except Exception as error:
@@ -512,6 +513,11 @@ class FocusLoop:
         if now - self.shelf_stocked > 60:
             self.shelf_stocked = now
             self.memory._spawn(self.shelf.refresh())
+        # Quiet for a while: write "when to use" for a few stickers from how people used them.
+        if (now - self.shelf_noted > 300 and now - self.last_activity > 120 and not self.busy
+                and not any(self.pending.values())):
+            self.shelf_noted = now
+            self.memory._spawn(self.shelf.annotate_some(self.memory.llm, 10))
 
     def maybe_urge(self, now: float):
         """Idle and awake for long: the wish to talk to someone builds up (needs that grow with
@@ -781,19 +787,27 @@ class FocusLoop:
                 source = f"；来源：{item['source']}" if item.get("source") else ""
                 rows.append(f"- {item['topic']}（{item['familiarity']}）{understanding}{source}")
             lines.append("以前聊过或查到的相关资料：\n" + "\n".join(rows))
+        self.memes_offered = []
         if key[0] == "wechat" and "send_meme" in self.tools.allowed():
+            # Like knowing your own sticker collection: the ones I'd reach for, each with what it is
+            # for, plus the few that fit the lines I'd be reacting to. Matching the whole chat's topic
+            # instead put my own drawings in every list and the model learned to ignore it.
             try:
-                handy = self.shelf.search(cue, 8) if cue.strip() else []
+                heard = [m.text for m in self.store.recent(key, 8) if m.text and not m.outgoing][-3:]
+                fits = self.shelf.search(" ".join(heard), 3) if heard else []
+                usual = self.shelf.palette(10, exclude={m["id"] for m in fits})
                 total = self.shelf.count()
             except Exception as error:
                 log.info("meme shelf skipped: %s", error)
-                handy, total = [], 0
-            if handy:
-                lines.append(f"手边贴这个话题的表情包（库里共 {total} 张；send_meme(id=…) 直接发）：\n"
-                             + "\n".join("- " + self.shelf.line(m) for m in handy))
-            elif total:
-                lines.append(f"你的表情包库有 {total} 张，眼下没有特别贴的；"
-                             "想发就 send_meme(query=画面/情绪) 找，或者 draw_meme 画一张")
+                fits, usual, total = [], [], 0
+            if fits or usual:
+                self.memes_offered = [m["id"] for m in fits + usual]
+                lines.append(
+                    f"手边的表情包（库里 {total} 张，编号 · 什么时候用；表情自己就能当一条回复：send_meme(id=…)，"
+                    "或者 reply 时 attach_emoji=#编号 跟在话后面）："
+                    + ("\n贴刚才那几句的：\n" + "\n".join("- " + self.shelf.line(m) for m in fits) if fits else "")
+                    + ("\n常用的：\n" + "\n".join("- " + self.shelf.line(m) for m in usual) if usual else "")
+                    + "\n这些都不贴、想好好挑，就 browse_memes(feeling=想表达的反应) 打开表情面板看图挑。")
         banners = []
         for other, msgs in self.pending.items():
             if other != key and msgs:
@@ -868,6 +882,17 @@ class FocusLoop:
         images.reverse()
         return images
 
+    def show_image(self, path: Path | None, label: str) -> bool:
+        """Put a picture a tool made in front of the model from its next round on (the planner sees
+        native images only with native_vision_reply). The file is read then and deleted."""
+        if path is None:
+            return False
+        if not self.cfg.wechat.native_vision_reply:
+            path.unlink(missing_ok=True)
+            return False
+        self.shown_images = [*getattr(self, "shown_images", []), (label, path)]
+        return True
+
     @staticmethod
     async def _image_parts(images: list[tuple[str, Path]]) -> list[dict]:
         from ..vision import image_block
@@ -921,6 +946,7 @@ class FocusLoop:
         self.browse_steps = 0
         self.research_followup = None
         self.research_nudged = False
+        self.shown_images = []      # pictures a tool put in front of me this turn (the sticker panel)
         images = self._native_images(key, batch or [])
         image_parts = await self._image_parts(images) if images else []
         if key == MAIN:
@@ -941,12 +967,19 @@ class FocusLoop:
                 # Lines that come in mid-thought queue in `pending` (the tail shows how many): the
                 # thought finishes on what it started from, the reply gets one glance at them before
                 # it goes out, and whatever is left becomes the next turn's batch, in order.
+                if self.shown_images:
+                    # A tool opened something to look at: it stays in view for the rest of the turn.
+                    shown, self.shown_images = self.shown_images, []
+                    image_parts = image_parts + await self._image_parts(shown)
+                    for _, path in shown:
+                        path.unlink(missing_ok=True)
                 tail = self.tail(key)
                 self.mind._repair_scratch()
                 request = self.mind.wire(self.system(), self.people(key), tail, image_parts=image_parts)
                 tools = self.tools.specs()
                 self.store.trace(self.turn_id, MAIN, "planner_request", {
                     "round": round_no, "chat": list(key), "messages": self._redact_images(request),
+                    "memes": getattr(self, "memes_offered", []),
                     "images": sum(1 for part in image_parts if part.get("type") == "image_url"),
                     "tools": [t["function"]["name"] for t in tools]})
                 self.event("planner", {"round": round_no, "chat": list(key),
@@ -971,6 +1004,8 @@ class FocusLoop:
                     "round": round_no, "content": message.get("content") or "",
                     "reasoning": message.get("reasoning_content") or "", "seconds": round(time.time() - started, 2),
                     "usage": getattr(self.llm, "last_usage", {}),
+                    "model": getattr(self.llm, "last_used", "") or getattr(self.llm, "name", ""),
+                    "fallback_errors": getattr(self.llm, "last_errors", [])[:3],
                     "calls": [{"name": c["function"]["name"], "args": c["function"].get("arguments", "")} for c in calls]})
                 self.event("thought", {"round": round_no, "chat": list(key), "content": (message.get("content") or "")[:800],
                                        "calls": [c["function"]["name"] for c in calls]})

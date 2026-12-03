@@ -3,11 +3,11 @@
 import { useState } from 'react';
 import { twin, clock } from '../lib/twin';
 import TurnChain from './TurnChain';
+import IntentionsCard from './IntentionsCard';
 import { errText, useInterval } from './ui';
 
 const KIND: Record<string, string> = { choose: '安排', browse: '上网', initiative: '主动找人', research: '查资料' };
 const STREAM: Record<string, string> = { heard: '听到', said: '说', did: '在做', thought: '想', owner: '你本人' };
-const KIND_LABEL: Record<string, string> = { once: '一次', repeat: '反复', when: '条件' };
 const STREAM_TONE: Record<string, string> = {
 	heard: 'text-sky-600 dark:text-sky-400',
 	said: 'text-emerald-600 dark:text-emerald-400',
@@ -136,7 +136,11 @@ export default function LifePanel() {
 							)}
 						</section>
 						</div>
-						<div className="flex min-w-0 flex-col gap-4">						{stream && (
+						<div className="flex min-w-0 flex-col gap-4">
+						{stream && (
+							<IntentionsCard open={stream.open_threads ?? []} closed={stream.closed_threads ?? []} now={stream.now} />
+						)}
+						{stream && (
 							<section className={`${card}`}>
 								<h3 className="mb-1 font-medium">思路流</h3>
 								<div className="mb-2 text-[11px] text-base-400">
@@ -146,22 +150,6 @@ export default function LifePanel() {
 									<div className="mb-2 rounded-xl bg-base-50 p-2 text-xs text-base-600 dark:bg-base-900 dark:text-base-300">
 										<span className="font-medium">更早的摘要：</span>
 										{stream.summary}
-									</div>
-								)}
-								{!!stream.open_threads?.length && (
-									<div className="mb-2 text-xs">
-										<span className="font-medium">我的打算：</span>
-										{stream.open_threads.map((t: any, i: number) => (
-											<div key={i} className="ml-2 text-base-600 dark:text-base-300">
-												· <span className="text-base-400">[{KIND_LABEL[t.kind] ?? t.kind}]</span> {t.todo}{' '}
-												<span className="text-base-400">
-													（{t.chat} · 记于 {t.since}
-													{t.kind === 'repeat' && ` · ${t.done_count ? `做过 ${t.done_count} 次` : '还没做过'}`}
-													{t.due_ts && t.status !== 'stalled' && ` · ${clock(t.due_ts)} 到点`}
-													{t.status === 'stalled' && ' · 叫了几次都没做'}）
-												</span>
-											</div>
-										))}
 									</div>
 								)}
 								<div className="max-h-[28rem] overflow-y-auto font-mono text-[11px] leading-5">
