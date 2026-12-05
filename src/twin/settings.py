@@ -122,7 +122,6 @@ SCHEMA: tuple[Section, ...] = (
         Field("flood_guard", "bool", "限制群聊发言频率", "每 5 分钟每个聊天最多 8 条（私聊 6+对方条数），防止连续刷屏；关掉后不限制。"),
         Field("poll_seconds", "float", "轮询间隔（秒）", "", min=0.5, max=30),
         Field("backfill", "int", "首次导入历史条数", "", min=0, max=2000, restart=True),
-        Field("max_chars", "int", "单条气泡上限（字）", "", min=1, max=150),
         Field("native_vision_reply", "bool", "回复时直接看图", "把本轮图片、可用的表情或视频帧交给当前模型。"),
         Field("media", "bool", "解码图片/表情/视频帧", "存到 data/media，看图和表情包库都靠它。", restart=True),
         Field("vision", "bool", "给图片写描述", "用「模型服务」及其备用里能看图的模型描述图片和表情。"),

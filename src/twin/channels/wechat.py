@@ -19,7 +19,7 @@ from pathlib import Path
 from wxkit.instance import Instance
 from wxkit.errors import StaleReply
 from wxkit.media import MediaStore, parse_sticker
-from wxkit.native import TYPE_KINDS, NativeError, NativeMessage, WeChatNative
+from wxkit.native import TYPE_KINDS, NativeError, NativeMessage, WeChatNative, chunk_text
 
 from ..config import Config
 from ..events import Message
@@ -56,29 +56,6 @@ def to_event(row: NativeMessage, channel: str, owner: str, title: str, owner_nam
         is_group=row.is_group, mentions_me=row.mentions_me, reply_to_me=row.reply_to_me,
         kind=row.kind, chat_title=title, quote=row.quote, media=row.media,
     )
-
-
-def chunk_text(text: str, limit: int = 140) -> list[str]:
-    """Split one bubble into WeChat-sized pieces, preferring sentence ends."""
-    text = text.strip()
-    if not text:
-        return []
-    limit = max(1, limit)
-    chunks: list[str] = []
-    rest = text
-    while len(rest) > limit:
-        cut = limit
-        for index in range(limit, max(0, limit // 2), -1):
-            if rest[index - 1] in "。！？!?；;…\n":
-                cut = index
-                break
-        piece = rest[:cut].strip()
-        if piece:
-            chunks.append(piece)
-        rest = rest[cut:].strip()
-    if rest:
-        chunks.append(rest)
-    return chunks
 
 
 class WeChat:
@@ -440,7 +417,7 @@ class WeChat:
         if not self.allows(target.chat_id):
             raise ValueError("WeChat 会话不在回复范围内")
         from ..smileys import outgoing
-        chunks = chunk_text(outgoing(text), self.config.max_chars)
+        chunks = chunk_text(outgoing(text))
         if not chunks:
             raise ValueError("空的微信回复")
         # Let the owner keep using WeChat without holding this chat for minutes.

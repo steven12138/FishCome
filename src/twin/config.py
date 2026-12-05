@@ -98,7 +98,6 @@ class WeChatConfig:
     data_root: str = "~/Documents/WeChat_Data/xwechat_files"   # host client's data (fallback when no process)
     reply_chats: list[str] = field(default_factory=list)  # display names or stable accounts
     backfill: int = 0             # messages imported per chat on first sight
-    max_chars: int = 140          # split a bubble above this length
     confirm_seconds: float = 20.0  # UI "take over?" hold per private message; 0 disables
     cat_mode_enabled: bool = True  # private chats can explicitly ask for this style
     cat_mode_minutes: float = 10  # expires after the most recent activation request (0: never by time)
