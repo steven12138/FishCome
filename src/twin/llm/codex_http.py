@@ -282,6 +282,10 @@ class CodexHTTP:
                                      for c in calls]
         if self.last_reasoning:
             message["reasoning_content"] = self.last_reasoning
+        if (final or {}).get("status") == "incomplete":
+            # Cut off (output token cap, content filter): tool arguments may be cut short too.
+            reason = ((final or {}).get("incomplete_details") or {}).get("reason") or "incomplete"
+            message["stop"] = "length" if reason == "max_output_tokens" else str(reason)
         return message
 
     def supports_tools(self) -> bool:

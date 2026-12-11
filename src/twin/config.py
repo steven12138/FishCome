@@ -136,6 +136,10 @@ class MindConfig:
     embed_model: str = "BAAI/bge-small-zh-v1.5"   # local ONNX model via fastembed, downloaded once
     consolidate_idle_minutes: float = 4.0          # quiet this long → tidy memory blocks (0 = never)
     rewrite_on_interrupt: bool = True              # new lines while writing: rewrite once and send, don't drop
+    # New memory and context (docs/LOOP_TOOLS.md §5): clean episodes, this chat's own past on screen,
+    # recall only from curated memory, first-person summary that resets daily, longer screen.
+    # False = the original behaviour, unchanged.
+    memory_v2: bool = True
 
 
 @dataclass

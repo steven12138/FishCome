@@ -110,4 +110,6 @@ class OpenAICompatAPI:
                            "cache_hit_tokens": usage.get("prompt_cache_hit_tokens"),
                            "cache_miss_tokens": usage.get("prompt_cache_miss_tokens")}
         self.last_reasoning = message.get("reasoning_content") or ""
+        if data["choices"][0].get("finish_reason") == "length":
+            message = {**message, "stop": "length"}   # cut off by max_tokens: tool arguments may be too
         return message

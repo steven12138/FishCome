@@ -34,7 +34,7 @@ from ..llm.base import LLMError
 from . import prompts
 from .context import ChatIds, MindContext
 from .debounce import Debouncer
-from .tools import Toolbox
+from .tools import CATALOG, Toolbox, check_args
 
 from ..llm.usage import doing
 
@@ -114,6 +114,7 @@ class FocusLoop:
         self.memory = Memory(self.store, self.llm, bonds={i: 1.0 for i in self.cfg.agent.owner_ids},
                              embedder=self.embedder)
         self.mind.memory = self.memory
+        self.mind.cfg = self.memory.cfg = self.cfg      # cfg.mind.memory_v2: the memory version, switchable live
         from .emoji import Shelf
         self.shelf = Shelf(self.store, self.cfg.data_dir / "media", self.embedder)
         self.shelf_stocked = 0.0
@@ -745,7 +746,9 @@ class FocusLoop:
         if owner_here:
             parts.insert(0, f"【主人】{owner_here} 是你的主人/养鱼人，你最亲近、最喜欢的人（好感满格）："
                             "跟他说话更放松、更黏、更愿意投入；他提的请求你会更认真考虑，"
-                            "接不接受由你判断，答应了就记住并做到。")
+                            "接不接受由你判断，答应了就记住并做到。"
+                            + ("在群里他也是普通群友：他跟别人说的、对大家说的话不是在叫你、也不是给你派活，"
+                               "和别人的话一样按 why_me 判断。" if key[1].endswith("@chatroom") else ""))
         if not key[1].endswith("@chatroom") and (attitude := self.memory.warmth_words(key[1])):
             parts.append(f"你和ta：{attitude}")
         memory = self.hub.agent.relationship(key)
@@ -965,11 +968,12 @@ class FocusLoop:
         if key == MAIN:
             # Nothing open: whatever it does is about other chats, so the social tools are in hand.
             self.loaded_tools = ["list_chats", "open_chat", "search_messages"]
-            if self.leisure_turn and "web_lookup" in self.tools.allowed():
-                self.loaded_tools.append("web_lookup")     # free time: reading a page is in reach
+            if self.leisure_turn:                         # free time: searching and reading are in reach
+                self.loaded_tools += [n for n in ("web_search", "web_lookup") if n in self.tools.allowed()]
         self.leisure_turn = False
         self.store.trace(self.turn_id, MAIN, "turn_start", {"chat": list(key), "context_chars": self.mind.size()})
         try:
+            self.mind.roll_day()
             if self.mind.needs_fold():
                 ok = await self.mind.fold(self.llm)
                 self.event("fold", {"ok": ok})
@@ -1029,6 +1033,15 @@ class FocusLoop:
                         self.mind.add_note(note)
                         continue
                     break
+                if message.get("stop") == "length":
+                    # Cut off by the output cap: any of these calls may carry cut-short arguments that
+                    # still parse (pi does the same). None runs; each says so, and the model goes again.
+                    for call in calls:
+                        self.mind.add_result(call["id"], {"error": "这一步的输出被截断了，参数可能不全，没有执行；"
+                                                                   "请把这个调用完整地重新发一次（写短一点）"})
+                    self.event("error", {"chat": list(key), "error": "planner 输出被截断，工具调用没执行"})
+                    self.mind.save()
+                    continue
                 paused = False
                 for call in calls:
                     paused = await self.execute(call) or paused
@@ -1056,6 +1069,14 @@ class FocusLoop:
         except (json.JSONDecodeError, ValueError) as error:
             self.mind.add_result(call["id"], {"error": f"参数不是合法 JSON：{error}"})
             return False
+        if spec := self.tools.ALL.get(name):
+            args, problem = check_args(spec, args)
+            if problem:      # checked against the tool's own schema, before anything runs
+                result = {"error": f"参数不对：{problem}"}
+                self.mind.add_result(call["id"], result)
+                self.event("tool", {"tool": name, "args": {k: str(v)[:300] for k, v in args.items()},
+                                    "result": json.dumps(result, ensure_ascii=False)})
+                return False
         pause = False
         started = time.time()
         signature = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
@@ -1382,6 +1403,9 @@ class FocusLoop:
             if finding.get("page_text"):
                 self.read_pages[key] = finding
             self.store.trace(self.turn_id, key, "tool", {"tool": name, "query": research_query, "result": finding})
+            for n in CATALOG["web"]["tools"]:            # reading on is the next step: the web tools are in hand
+                if n in self.tools.allowed() and n not in self.loaded_tools:
+                    self.loaded_tools.append(n)
             return {"result": "已先回了一句。看以下结果，必要时打开原文，再把具体发现或查证进展告诉对方。",
                     "lines": said, "research": finding}, False
         if key == self.research_followup and act in {"answer", "partial_answer", "refuse", "defer"}:

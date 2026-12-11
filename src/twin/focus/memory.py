@@ -95,6 +95,7 @@ class Memory:
         # Standing relationship per person (owner = 1.0): warmth drifts back to it, never below it
         # for the closest bonds. A rough word from the owner does not make it a stranger.
         self.bonds: dict[str, float] = dict(bonds or {})
+        self.cfg = None                   # set by the loop; cfg.mind.memory_v2 picks the memory version
         with store.db:
             store.db.executescript("""
                 CREATE TABLE IF NOT EXISTS focus_memory (
@@ -124,12 +125,17 @@ class Memory:
         self.last_reflection = time.time()
         self.touched: set[int] = set()
 
+    @property
+    def v2(self) -> bool:
+        return bool(self.cfg is not None and getattr(self.cfg.mind, "memory_v2", False))
+
     def _migrate(self):
         """Columns added after the first version; a migration log so seeding is idempotent."""
         cols = {r[1] for r in self.store.db.execute("PRAGMA table_info(focus_memory)")}
         with self.store.db:
             for name, decl in (("chat_key", "TEXT DEFAULT ''"), ("private", "INTEGER DEFAULT 0"),
-                               ("person_ids", "TEXT DEFAULT '[]'"), ("source", "TEXT")):
+                               ("person_ids", "TEXT DEFAULT '[]'"), ("source", "TEXT"),
+                               ("fmt", "TEXT DEFAULT ''")):    # fmt "v2": an episode written by the new memory
                 if name not in cols:
                     self.store.db.execute(f"ALTER TABLE focus_memory ADD COLUMN {name} {decl}")
             self.store.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS focus_memory_source ON focus_memory(source) "
@@ -188,7 +194,7 @@ class Memory:
     # -- writing ----------------------------------------------------------------------------
     def remember(self, kind: str, text: str, *, chat: str = "", people: list[str] | None = None,
                  importance: float = 3.0, ts: float | None = None, chat_key: str = "", private: bool = False,
-                 person_ids: list[str] | None = None) -> int:
+                 person_ids: list[str] | None = None, fmt: str = "") -> int:
         """people = display names; person_ids = stable platform ids (the identity that matters)."""
         dup = self.store.db.execute("SELECT id FROM focus_memory WHERE kind=? AND text=? AND ts>?",
                                     (kind, text, time.time() - 86400)).fetchone()
@@ -196,10 +202,10 @@ class Memory:
             return dup[0]
         with self.store.db:
             cur = self.store.db.execute(
-                "INSERT INTO focus_memory (ts, kind, chat, people, text, importance, chat_key, private, person_ids) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO focus_memory (ts, kind, chat, people, text, importance, chat_key, private, person_ids, fmt) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (ts or time.time(), kind, chat, json.dumps(people or [], ensure_ascii=False), text, importance,
-                 chat_key, int(private), json.dumps(person_ids or [])))
+                 chat_key, int(private), json.dumps(person_ids or []), fmt))
         return cur.lastrowid
 
     # -- personal knowledge: sparse, dyadic, learned through encounters ---------------------------
@@ -378,6 +384,8 @@ class Memory:
         except ValueError:
             who = set()
         person_bonus = 0.15 if people & who else 0.0
+        if self.v2 and kind == "episode":
+            importance = 0.0    # an episode's importance is a near-constant guess: don't pretend it's a signal
         return relevance * 1.0 + person_bonus + 0.25 * recency + 0.03 * importance
 
     @staticmethod
@@ -400,11 +408,13 @@ class Memory:
         return scope_is_private and not private and bool(ids & scope_people)
 
     def involuntary(self, cue_text: str, person_ids: list[str], exclude_after: float, scope_key: str = "",
-                    limit: int = 3) -> list[str]:
+                    limit: int = 3, curated: bool = False) -> list[str]:
         """What comes to mind by itself when looking at this screen (only older things, not what's already shown)."""
         cue = _grams(cue_text[-1500:])
         if not cue:
             return []
+        if curated:
+            return self._curated(cue, cue_text, limit)
         now = time.time()
         people = set(person_ids)
         rows = [r for r in self.store.db.execute(
@@ -426,6 +436,23 @@ class Memory:
             if loose:
                 row = random.choice(loose)
                 out.append("随便想到的：" + self._line(row))
+        return out
+
+    def _curated(self, cue: Counter, cue_text: str, limit: int) -> list[str]:
+        """New memory (openclaw's tiers): what comes to mind by itself is only what was already
+        digested — diaries, day summaries, my self-knowledge. Raw episodes are this chat's own past
+        (shown as such) or found with recall. Coming to mind this way doesn't strengthen anything:
+        being put in front of me is not being remembered (no recall loop)."""
+        now = time.time()
+        rows = self.store.db.execute(
+            f"SELECT {self.COLS} FROM focus_memory WHERE kind IN ('diary','self') ORDER BY ts DESC LIMIT 400").fetchall()
+        semantic = self.semantic("memory", cue_text[-600:])
+        scored = sorted(((self.score(r, cue, set(), now, semantic), r) for r in rows), key=lambda x: x[0], reverse=True)
+        out = []
+        for value, row in scored[:limit]:
+            if value < 0.42 or self.relevance(row, cue, semantic) < 0.15:
+                break
+            out.append(self._line(row)[:400])
         return out
 
     def search(self, query: str, person_ids: list[str] | None = None, limit: int = 6, scope_key: str = "") -> list[str]:
@@ -501,7 +528,9 @@ class Memory:
     async def _update_profile(self, person: str, name: str, old: str, material: str, through: float):
         try:
             text = await asyncio.wait_for(self.llm.complete(
-                PROFILE_PROMPT, f"我是：{self.me or '我'}（群里也可能被叫别的昵称）\n这个人：{name}\n旧档案：{old or '（没有）'}\n新的聊天：\n{material}"), 60)
+                PROFILE_PROMPT, f"我是：{self.me or '我'}（群里也可能被叫别的昵称）\n这个人：{name}"
+                + ("（ta 是我的主人：养我、我最亲近的人。档案里写清这层关系）" if self.v2 and self.bonds.get(person, 0) >= 1 else "")
+                + f"\n旧档案：{old or '（没有）'}\n新的聊天：\n{material}"), 60)
         except Exception as error:
             log.info("profile update failed for %s: %s", name, error)
             return
@@ -622,7 +651,9 @@ class Memory:
                 "SELECT topic FROM findings ORDER BY ts DESC LIMIT 8")],
         }
         try:
-            raw = await asyncio.wait_for(self.llm.complete(SELF_PROMPT, json.dumps(material, ensure_ascii=False)), 60)
+            from .prompts import SELF_PROMPT_V2
+            prompt = SELF_PROMPT_V2 if self.v2 else SELF_PROMPT
+            raw = await asyncio.wait_for(self.llm.complete(prompt, json.dumps(material, ensure_ascii=False)), 60)
             data = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
         except Exception as error:
             log.info("self update failed: %s", error)
@@ -643,7 +674,15 @@ class Memory:
                 self.store.db.execute("DELETE FROM focus_memory WHERE kind='interest'")
             for topic in interests:
                 self.remember("interest", topic, importance=5.0)
-        for trait in [" ".join(str(x).split())[:120] for x in data.get("traits") or [] if str(x).strip()][:2]:
+        traits = [" ".join(str(x).split())[:120] for x in data.get("traits") or [] if str(x).strip()]
+        if self.v2:
+            if traits:      # the whole list, merged and superseded by the model: replace, don't append
+                with self.store.db:
+                    self.store.db.execute("DELETE FROM focus_memory WHERE kind='trait'")
+                for trait in reversed(traits[:6]):
+                    self.remember("trait", trait, importance=6.0)
+            traits = []
+        for trait in traits[:2]:
             if trait not in self.traits():
                 self.remember("trait", trait, importance=6.0)
         with self.store.db:   # self-knowledge accumulates, but only the latest dozen stay in mind

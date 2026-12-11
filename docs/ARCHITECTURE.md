@@ -170,6 +170,14 @@ wxkit/（git 子模块，github.com/steven12138/wxkit）驱动 Linux 微信 4.1.
 
 聊天在提示词里用短编号 `c1、c9…`（`ChatIds`），工具参数都用它。
 
+**新版记忆**（`mind.memory_v2`，默认开；关掉就是上表的原样，见 docs/LOOP_TOOLS.md §5）：
+- 会话结束只记真的说了、做了什么（`_did`），旁听、没发成、只是翻看的会话不留片段；
+- facts 段不显示；"想起来的事"只从日记和自我认识里挑，且不加强被想起次数；
+- 摘要用第一人称，没有"未完事项"，过了凌晨 5 点收进日记；
+- 屏幕按字数放，最多 120 条；记忆和屏幕分成两条消息；
+- 片段段拆成「我之前在这个聊天里做过的」（跨天）和「今天别处的事」（12 小时；别处的私聊只在那个人也在屏幕上时出现）；
+- 自我认识每次整张替换，主人的小档案写明是主人。
+
 ### 5.3 一次 turn
 
 ```
@@ -187,9 +195,11 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 
 ### 5.4 工具（`focus/tools.py`）
 
-常驻（CORE）：`reply`、`wait`、`chat_history`、`recall`、`note_todo / done_todo / postpone_todo / cancel_todo`、`note_knowledge`、`edit_memory`、`remember`、`feel`、`send_image`、`tell_owner`、`discover_tools`；开启时常驻：`web_search / web_lookup / browse`、`draw_meme`、`send_meme / save_meme`、`cat_mode`。
+常驻（`Toolbox.SHOWN`，每轮都一样，好让工具定义一直命中缓存）：`reply`、`wait`、`note_todo / done_todo / postpone_todo / cancel_todo`、`tell_owner`、`recall`、`chat_history`、`send_meme`、`browse_memes`、`discover_tools`，开启时加 `cat_mode`、`read_news`。
 
-按需打开（`discover_tools` 能力组）：`web`（读原文、浏览器操作）、`python`（沙盒执行）、`social`（`list_chats / open_chat / search_messages`，跨聊天）、`creative`（画图与表情）。`pip_install / python_reset` 只在 python 报缺包时出现。
+按需打开（`discover_tools` 能力组，`CATALOG`）：`web`（搜索、读原文、浏览器操作）、`python`（沙盒执行）、`social`（`list_chats / open_chat / search_messages`，跨聊天）、`creative`（画图、收藏表情、发图到别的聊天）、`memory`（`note_knowledge / edit_memory / remember / feel`）。`pip_install / python_reset` 只在 python 报缺包时出现。不开聊天的 turn 自带 social；闲下来的 turn 和 `reply(research_query=…)` 之后自带 web。
+
+每个调用先按工具自己的 schema 校验（必填、类型、枚举，`tools.check_args`；"3"→3 这类无害的会自动转），不过就把具体错误还给模型；模型输出被截断（`stop == "length"`）时这一步的工具调用一个都不执行。`reply` 的字段描述只说填什么，怎么填写在 system 的「# 发言」一节。
 
 `allowed()` 是策略（能不能跑），`specs()` 是这一刻展示给模型的子集。
 

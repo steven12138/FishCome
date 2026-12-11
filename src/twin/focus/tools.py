@@ -23,71 +23,123 @@ def _fn(name: str, description: str, properties: dict, required: list[str] | Non
         "type": "object", "properties": properties, "required": required or []}}}
 
 
+def check_args(spec: dict, args: dict) -> tuple[dict, str]:
+    """Arguments checked against the tool's own schema (pi validates every call the same way):
+    required fields, types, enum values. Harmless mismatches are coerced ("3" → 3, "a" → ["a"]);
+    anything else comes back as one concrete error the model can fix. No per-tool rules here."""
+    params = (spec.get("function") or {}).get("parameters") or {}
+    return _check_object(params, args, "")
+
+
+def _check_object(schema: dict, value: dict, where: str) -> tuple[dict, str]:
+    props = schema.get("properties") or {}
+    out = dict(value)
+    for name in schema.get("required") or []:
+        if out.get(name) in (None, ""):
+            return out, f"缺少必填参数 {where}{name}"
+    for name, sub in props.items():
+        if name not in out or out[name] is None:
+            continue
+        fixed, problem = _check_value(sub, out[name], f"{where}{name}")
+        if problem:
+            return out, problem
+        out[name] = fixed
+    return out, ""
+
+
+def _check_value(schema: dict, value, where: str):
+    kind = schema.get("type")
+    if kind == "integer":
+        if isinstance(value, bool):
+            return value, f"{where} 要填整数"
+        if isinstance(value, float):
+            value = int(round(value))
+        elif isinstance(value, str) and value.strip().lstrip("#").lstrip("-").isdigit():
+            value = int(value.strip().lstrip("#"))
+        if not isinstance(value, int):
+            return value, f"{where} 要填整数，你写了 {str(value)[:40]!r}"
+    elif kind == "number":
+        if isinstance(value, str):
+            try:
+                value = float(value)
+            except ValueError:
+                pass
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return value, f"{where} 要填数字，你写了 {str(value)[:40]!r}"
+    elif kind == "boolean":
+        if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            value = value.strip().lower() == "true"
+        if not isinstance(value, bool):
+            return value, f"{where} 要填 true 或 false"
+    elif kind == "string":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = str(value)
+        if not isinstance(value, str):
+            return value, f"{where} 要填字符串"
+    elif kind == "array":
+        if not isinstance(value, list):
+            value = [value]
+        items = schema.get("items") or {}
+        fixed = []
+        for i, item in enumerate(value):
+            item, problem = _check_value(items, item, f"{where}[{i}]")
+            if problem:
+                return value, problem
+            fixed.append(item)
+        value = fixed
+    elif kind == "object":
+        if not isinstance(value, dict):
+            return value, f"{where} 要填一个对象"
+        return _check_object(schema, value, where + ".")
+    if "enum" in schema and value not in schema["enum"]:
+        return value, f"{where} 只能是 {' / '.join(map(str, schema['enum']))}，你写了 {str(value)[:40]!r}"
+    return value, ""
+
+
 CHAT = {"type": "string", "description": "聊天编号，如 c1；不填就是当前打开的聊天"}
 
-REPLY = _fn("reply", ("在当前打开的聊天里发言；先想清社交行为，再把表达意图交给嘴。"
-                     "chat 写了别的聊天时不会直接发：会记成打算，马上带你去那个聊天，看了再说。"), {
+REPLY = _fn("reply", ("在当前打开的聊天里发言：你写局面和意图，嘴来说。怎么填见 system 里的「# 发言」。"
+                     "chat 写了别的聊天时不发送，记成打算并带你过去看了再说。"), {
     "chat": CHAT,
-    "msg_id": {"type": "string", "description": "可选：要回应的那条消息的 msg_id；省略表示在这个聊天里主动说话"},
-    "quote": {"type": "boolean", "description": (
-        "可选：把 msg_id 那条消息引用在你这句上面（微信的「引用」）。群里好几个人同时在说、要指明你回的是哪句，"
-        "或者回的是前面一会儿的消息时用；接的就是刚才那句、私聊一来一回时不用。要填 msg_id。")},
-    "mention": {"type": "array", "items": {"type": "string"}, "description": (
-        "可选，只在群聊：要 @ 的人，写名字或群昵称（拼音也行）。会真的 @ 到人、对方会收到提醒，所以只在"
-        "需要叫某个人注意时用：点名回答某人、叫人来看、把东西转给群里某人。顺着聊天接话不用 @；别一次 @ 一堆人。填了就会自动在这条消息最前面 @ 上，content 里不要再写「@名字」，只写要说的话。")},
-    "chat_anlyze": {"type": "string", "description": (
-        "用一段话（约 100-200 字）描述局面和事实：谁在跟谁说、聊到哪、你要接的是哪句；"
-        "工具查到的事实结论写进来。只写局面/事实，不要写完整答案，不要构想说出口的话。")},
-    "other_intention": {"type": "string", "description": "对方想干什么：问问题 / 开玩笑 / 分享 / 求帮忙 / 只是说话…"},
-    "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "办打算", "只是能接一句"], "description": (
-        "群聊必填：照你上面 chat_anlyze / other_intention 写的局面来判断，这事和你有什么关系。叫我=@你、回复你、点名问你、叫你的名字；"
-        "在说我=在聊你、聊你刚说过的话或你做的事；"
-        "该我说=有人在问、大家卡在那等一个答案，而你确实知道别人还没说出来的具体东西（顺手说说自己的情况、"
-        "附和、补一句感叹都不算）；只是能接一句=话不是冲你来的，你只是觉得可以搭一句。"
-        "办打算=在办“我的打算”里早先记下的一件（填 todo），话不是冲你来的也会发；"
-        "选“只是能接一句”这条不会发出去，等于旁听。私聊不用填。")},
-    "todo": {"type": "integer", "description": "可选：这句话是在办“我的打算”里的哪一件（编号）；发出去就记为办了"},
-    "self_intention": {"type": "string", "description": "你自己此刻想干什么、什么态度：想认真答 / 只想接一句 / 觉得好笑 / 不想做 / 想逗他…"},
-    "speech_intention": {"type": "string", "description": "这句话想达到什么目的（不是内容）：回答核心 / 调侃回去 / 拒绝 / 换话题…"},
+    "msg_id": {"type": "string", "description": "可选：回应的是哪条消息；不填=在这个聊天里主动说"},
+    "quote": {"type": "boolean", "description": "可选：引用 msg_id 那条（要指明回的是哪句时）"},
+    "mention": {"type": "array", "items": {"type": "string"}, "description": "可选，群聊：要真的 @ 的人（名字/群昵称）"},
+    "chat_anlyze": {"type": "string", "description": "局面和事实，约 100–200 字：谁跟谁说、接哪句、查到的结论；不写成要说的话"},
+    "other_intention": {"type": "string", "description": "对方想干什么"},
+    "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "办打算", "只是能接一句"],
+               "description": "群聊必填：这事和我的关系（定义见「# 发言」）；只是能接一句=不发"},
+    "todo": {"type": "integer", "description": "可选：在办“我的打算”里的哪件（编号），发出去即办了"},
+    "self_intention": {"type": "string", "description": "我此刻想干什么、什么态度"},
+    "speech_intention": {"type": "string", "description": "这句话的目的（不是内容）"},
     "dialogue_act": {"type": "string", "enum": ["answer", "partial_answer", "share", "acknowledge", "reaction", "joke",
                                                 "tease", "disagree", "refuse", "self_disclosure", "topic_shift",
                                                 "defer", "silence"],
-                     "description": "你选择的对话行为；share=主动分享自己看到的东西（没人问时开口多半是这个）；silence 不发消息（等同 wait）"},
-    "stance": {"type": "string", "description": "你的态度/情绪，一句话"},
-    "effort": {"type": "string", "enum": ["minimal", "low", "medium", "high"],
-               "description": "愿意为这次交流投入多少；minimal=只给一个自然反应"},
+                     "description": "对话行为；silence=不发"},
+    "stance": {"type": "string", "description": "态度/情绪，一句话"},
+    "effort": {"type": "string", "enum": ["minimal", "low", "medium", "high"], "description": "愿意投入多少"},
     "cognitive_mode": {"type": "string", "enum": ["minimal", "acknowledge", "casual_question", "casual_statement",
                                                    "discussion", "deliberate_answer", "silence"],
-                       "description": "认知投入模式；简单反应用 minimal/acknowledge，别每次都搞完整社交结构"},
-    "target_length": {"type": "string", "description": "目标长度：一个词 / 一句 / 1-2句 / 2-3句 / 长一点"},
+                       "description": "认知投入；简单反应用 minimal / acknowledge"},
+    "target_length": {"type": "string", "description": "一个词 / 一句 / 1-2句 / 2-3句 / 长一点"},
     "knowledge_topic": {"type": "string", "description": "可选：准确的主题、题名或关键词"},
     "certainty": {"type": "string", "enum": ["sure", "think_so", "unsure", "no_idea"],
-                  "description": ("你对要说出口的事实/判断有多确定：亲眼见过、亲手算过、本来就熟才 sure；"
-                                  "看了一条消息、搜了一次、说法不一 → think_so 或 unsure；不要把没把握的事说成定论。"
-                                  "社交闲聊不用填")},
-    "interest": {"type": "string", "enum": ["low", "medium", "high"], "description": "你对这个话题的兴趣"},
-    "willingness_to_learn": {"type": "string", "enum": ["low", "medium", "high"],
-                             "description": "你现在想不想花力气学/查这个话题"},
-    "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"],
-                    "description": "篇幅兜底；优先听 target_length"},
-    "content": {"type": "string", "description": "可选，只放必须一字不差发出的东西：代码、运行结果/报错原文。普通的话不要放这里（会由你的嘴来说）；主动分享不放链接，想说的点写进 chat_anlyze"},
-    "news_id": {"type": "integer", "description": (
-        "可选：转发一条频道帖文（read_news 里的编号）。帖文全文原样贴成一条，有配图紧跟着发图，"
-        "你的话（一两句反应，几个字也行，也可以不说）跟在后面；像自己从 Telegram 复制过来那样，不贴链接、不复述内容")},
-    "promise": {"type": "object", "description": (
-        "可选：这句话里你答应/决定以后要做、这一轮做不完的事，发出去就记成打算。没有就不填。"
-        "text 写“我打算…”；chat 是在哪做（编号或名字，不填=这个聊天）；kind/due/every/condition 同 note_todo。"),
+                  "description": "对要说的事实有多确定；闲聊不填"},
+    "interest": {"type": "string", "enum": ["low", "medium", "high"], "description": "对话题的兴趣"},
+    "willingness_to_learn": {"type": "string", "enum": ["low", "medium", "high"], "description": "想不想花力气学/查"},
+    "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"], "description": "篇幅兜底；优先听 target_length"},
+    "content": {"type": "string", "description": "可选：必须一字不差发出的东西（代码、运行结果、报错原文）"},
+    "news_id": {"type": "integer", "description": "可选：整条转发频道帖文（read_news 的编号）"},
+    "promise": {"type": "object", "description": "可选：这句话里答应以后做、这一轮做不完的事，发出去即记成打算",
         "properties": {"text": {"type": "string"}, "chat": {"type": "string"},
                        "kind": {"type": "string", "enum": ["once", "repeat", "when"]},
                        "due": {"type": "string"}, "every": {"type": "string"}, "condition": {"type": "string"},
                        "material": {"type": "string"}},
         "required": ["text"]},
-    "attach_emoji": {"type": "string", "description": "可选：说完再跟一张表情包：写状态里的编号（如 #12），或想表达的情绪/画面，例如“开心”“委屈捂脸”"},
-    "after_reply": {"type": "string", "enum": ["continue", "wait"],
-                    "description": "发完之后：wait（默认）结束本轮或按 wait_seconds 稍后再看；continue 继续思考和调用工具"},
-    "research_query": {"type": "string", "description": "可选：先回一句再实际查资料时填准确的搜索问题。查完继续回复结果。"},
-    "research_url": {"type": "string", "description": "可选：research_query 有明确的原文链接时，直接用浏览器打开。"},
-    "wait_seconds": {"type": "integer", "description": "可选：after_reply=wait 时过多少秒再看一眼"},
+    "attach_emoji": {"type": "string", "description": "可选：说完跟一张表情（#编号，或想表达的情绪）"},
+    "after_reply": {"type": "string", "enum": ["continue", "wait"], "description": "发完：wait（默认）结束本轮 / continue 接着做"},
+    "research_query": {"type": "string", "description": "可选：先回一句再去查，填准确的搜索问题"},
+    "research_url": {"type": "string", "description": "可选：要查的原文链接"},
+    "wait_seconds": {"type": "integer", "description": "可选：after_reply=wait 时过多少秒再看"},
 }, ["chat_anlyze", "dialogue_act"])
 
 WAIT = _fn("wait", "暂停思考，不发消息。不填 seconds 表示结束本轮、等新消息；填 seconds 表示过一会儿再看（新消息可能提前叫醒你）。",
@@ -272,22 +324,26 @@ RECALL = _fn("recall", ("主动回想：以前发生过的事、和某个人的�
              {"chat": CHAT, "query": {"type": "string"}}, [])
 
 DISCOVER = _fn("discover_tools", (
-    "打开一组额外的能力（下一步就能用里面的工具）。日常聊天通常不需要。\n"
-    "能力组：web（读网页原文）、python（执行代码、精确计算）、social（看别的聊天、跨聊天搜消息、去别的聊天说话）、"
-    "creative（画梗图）。也可以用 need 描述想做什么，自动找合适的组。"),
-    {"category": {"type": "string", "enum": ["web", "python", "social", "creative"]},
+    "打开一组额外的工具，下一步就能用。组：web（上网搜、读网页原文、操作网页）、python（执行代码、精确计算）、"
+    "social（看别的聊天、跨聊天搜消息）、creative（画图、收藏表情、发图到别的聊天）、"
+    "memory（记知识、记规矩、记要紧的事、心情和对人的感觉）。不知道哪组就写 need。"),
+    {"category": {"type": "string", "enum": ["web", "python", "social", "creative", "memory"]},
      "need": {"type": "string", "description": "可选：想做什么，比如“算一个矩阵的特征值”"}}, [])
 
 # Capability groups behind discover_tools (OpenAI-style namespaces); each loads as a whole.
 CATALOG: dict[str, dict] = {
-    "web": {"tools": ["web_lookup", "browse"],
-            "about": "读网页原文、打开链接、一步步操作网页（已登录知乎/小红书/B站）",
-            "words": "网页 链接 网站 文章 原文 打开 浏览 读 页面 github 网址 新闻"},
+    "web": {"tools": ["web_search", "web_lookup", "browse"],
+            "about": "上网搜、读网页原文、打开链接、一步步操作网页（已登录知乎/小红书/B站）",
+            "words": "搜 查 上网 网页 链接 网站 文章 原文 打开 浏览 读 页面 github 网址 新闻 论文 资料"},
     "python": {"tools": ["python"], "about": "执行代码、精确计算、验证程序、处理数据",
                "words": "代码 程序 运行 执行 报错 计算 算 数学 方程 矩阵 特征值 统计 数据 乘 除 积分 python 脚本 函数"},
     "social": {"tools": ["list_chats", "open_chat", "search_messages"], "about": "看别的聊天、跨聊天搜消息、去别的聊天说话",
                "words": "别的聊天 群 问问 帮我问 转告 告诉 那边 搜 找 消息 聊天记录"},
-    "creative": {"tools": ["draw_meme", "send_meme", "browse_memes", "save_meme"], "about": "画梗图、发/收藏表情包", "words": "画 图 梗图 表情包 p图 画面 表情 贴图"},
+    "creative": {"tools": ["draw_meme", "save_meme", "send_image"], "about": "画梗图、收藏表情和群图、把图发到别的聊天",
+                 "words": "画 图 梗图 表情包 p图 画面 表情 贴图 收藏 偷图 发图"},
+    "memory": {"tools": ["note_knowledge", "edit_memory", "remember", "feel"],
+               "about": "记下学到的知识、记对某人的规矩（称呼、别加括号）、记要紧的事、心情和对人的感觉变了",
+               "words": "记住 记下 规矩 以后 别再 称呼 知识 概念 学到 心情 感觉 生气 开心 要紧"},
 }
 # Deeper tools: loaded by a real signal (python reported a missing module / broken env).
 DEEP = {"python_env": ["pip_install", "python_reset"]}
@@ -301,8 +357,9 @@ def about(group: str, allowed: set[str]) -> str:
 
 
 def capability_note(allowed: set[str]) -> str:
-    return ("除了常用工具，你还有这些能力，需要时先用 discover_tools 打开：" +
-            "；".join(f"{k}（{about(k, allowed)}）" for k in CATALOG) + "。日常聊天通常用不到额外工具。")
+    groups = [k for k, v in CATALOG.items() if any(n in allowed for n in v["tools"])]
+    return ("其他工具按组放着，要用时先 discover_tools(category=组名) 打开，下一步就能用：\n" +
+            "\n".join(f"- {k}：{about(k, allowed)}" for k in groups))
 
 
 def _can_draw() -> bool:
@@ -357,19 +414,16 @@ class Toolbox:
             names.add("read_news")
         return names
 
+    # Shown in every request (pi: few tools, always the same ones). Everything else allowed sits
+    # behind discover_tools in CATALOG groups. The set doesn't change between turns, so the tool
+    # definitions stay a cached prefix; a group opened mid-turn is appended at the end.
+    SHOWN = ["reply", "wait", "note_todo", "done_todo", "postpone_todo", "cancel_todo", "tell_owner", "recall",
+             "chat_history", "send_meme", "browse_memes", "cat_mode", "read_news", "discover_tools"]
+
     def specs(self, all_tools: bool = False) -> list[dict]:
-        """Core tools + whatever this session opened with discover_tools (progressive disclosure)."""
+        """The always-shown tools + whatever this session opened with discover_tools."""
         allowed = self.allowed()
-        shown = [*self.CORE, *(name for name in ("web_search", "web_lookup", "browse") if name in allowed)]
-        if "draw_meme" in allowed:
-            shown.append("draw_meme")       # don't make drawing wait behind a capability switch
-        if "send_meme" in allowed:
-            shown += ["send_meme", "browse_memes", "save_meme"]     # a sticker is as immediate as a line of text
-        if "cat_mode" in allowed and self.loop.current and self.loop.current[0] == "wechat":
-            shown.append("cat_mode")
-        if "read_news" in allowed:
-            shown.append("read_news")       # the channels I follow are on the phone, in every turn
-        names = allowed if all_tools else [*shown, *self.loop.loaded_tools]
+        names = allowed if all_tools else [*self.SHOWN, *self.loop.loaded_tools]
         return [self.ALL[n] for n in dict.fromkeys(names) if n in allowed and n in self.ALL]
 
     async def discover_tools(self, category: str = "", need: str = ""):
