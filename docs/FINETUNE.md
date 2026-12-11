@@ -101,7 +101,7 @@ planner（想不想说、说什么意图、要不要查东西）不变。微调�
 
 | 文件 | 来源 |
 |---|---|
-| `gem-e4b-twin-v2-Q8_0.gguf`（默认）、`gem-e4b-twin-v2-Q6_K.gguf`、`gem-e4b-twin-v1-Q6_K.gguf` | 量化后的模型；控制台的 gem 面板列出 `data/gem/` 里找到的，点一下就换 |
+| `gem-e4b-twin-v2-Q8_0.gguf`（默认）、`gem-e4b-twin-v1-Q6_K.gguf` | 量化后的模型；控制台的 gem 面板列出 `data/gem/` 里找到的，点一下就换 |
 | `mmproj-gem-e4b-twin.gguf` | 看图模块（视觉层没训，和基座一致） |
 | `stickers.json` + `stickers/` | export.py 生成的表情名字表和原文件 |
 | `llama.cpp/build/bin/llama-server` | 本机编译（CUDA，sm_86） |
