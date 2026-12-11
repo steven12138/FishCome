@@ -65,6 +65,7 @@ src/
 │   │   ├── context.py       MindContext：模块化的单一上下文（身份/人物/事实/摘要/屏幕/草稿/当下）
 │   │   ├── tools.py         Toolbox：所有工具的 schema 与实现、能力组（discover_tools）
 │   │   ├── replyer.py       "嘴"：按 planner 的意图、用主人的口吻写出要发的话
+│   │   ├── gem.py           微调模型：主人聊天记录训练的本地模型（llama-server，跟着控制台开关起停）——给 planner 主人的第一反应、把定下的意思说成主人的话；和训练导出共用样本格式（docs/FINETUNE.md）
 │   │   ├── prompts.py       planner / writer / 折叠摘要等提示词（源自 MaiBot Maisaka，GPL-3.0）
 │   │   ├── humanize.py      去 AI 腔的写作规则（只告诉 writer，不改它的输出）
 │   │   ├── memory.py        长期记忆：记忆流、想起来的事、人物档案、心情/温度、知识、规矩块、日记
@@ -217,6 +218,7 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 |---|---|---|
 | planner（主循环思考 + 工具调用） | `[llm] focus_backend`：`deepseek`（deepseek-flash）或 `codex_http`（ChatGPT 订阅，DeepSeek 兜底） | `focus_effort` 控制推理强度 |
 | writer（写出去的话） | `[llm] writer_backend`：同主循环 / `deepseek` / `codex_http` | 可以和 planner 不同 |
+| 微调模型 | `[gem] enabled` / `version`：本机 llama-server 跑主人数据微调的 gem 4 E4B | v2：每轮开头给 planner 第一反应，writer 定下的意思由它说出来；猫娘、原样代码和链接仍走 writer。v1（原版）：直接续写 |
 | 其他调用（档案、折叠摘要、Life 选择、画图必要性判断…） | 主 LLM（`[llm] backend` + `fallback` 链） | |
 | 看图 | `vision.py`：主 LLM 能看图就用，否则沿 fallback 找能看图的 | 按 md5 缓存 |
 | 画图 | `tools/draw.py`：Codex 的内置生图 | 有冷却/每日上限/必要性检查 |

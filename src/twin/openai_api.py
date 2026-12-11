@@ -54,6 +54,7 @@ STAGE_TITLES = {
     "delivery": "发送", "delivery_skipped": "发送跳过",
     "turn_end": "本轮结束", "error": "错误", "cat_voice_retry": "猫娘语气重写", "self_review": "发送前自审", "llm_call": "模型调用", "core_request": "这轮看到的东西", "core_step": "想和动作", "core_fallback": "改用普通流程", "voice": "按本人口吻改写",
     "meme_pick": "挑表情", "planner_request": "看到的上下文（一份）", "planner_response": "想法和动作", "reply_request": "嘴：写出要说的话",
+    "gem_instinct": "主人的第一反应（微调模型）", "gem_translate": "微调模型：用主人的说法说出来",
 }
 
 
@@ -133,6 +134,27 @@ def format_stage(stage: dict) -> str:
         lines += ["**嘴的输出**", "```text", _clip(p.get("raw", "")), "```"]
         for line in p.get("lines", []):
             lines.append(f"- {line}")
+    elif name in {"gem_instinct", "gem_translate"} or (name == "reply_request" and p.get("writer") == "gem"):
+        usage = p.get("usage") or {}
+        lines.append(f"- 微调模型 {p.get('version', '')} · {p.get('mode', '')} · {p.get('seconds')}s"
+                     f" · 输入 {usage.get('prompt_tokens')} token（缓存 {usage.get('cached_tokens')}）"
+                     f" · 图片 {p.get('images', 0)} 张")
+        if p.get("meaning"):
+            lines += ["**要说的意思**", "```text", _clip(p["meaning"]), "```"]
+        lines += ["**模型原样输出**", "```text", _clip(p.get("raw", "")), "```"]
+        if p.get("skip"):
+            lines.append("- → 不接话")
+        for line, gap in zip(p.get("lines", []), p.get("gaps", [])):
+            lines.append(f"- {'' if gap is None else f'[+{gap}s] '}{line}")
+        if p.get("dropped"):
+            lines.append(f"- 丢掉（发不了）：{'、'.join(p['dropped'])}")
+        if p.get("check"):
+            lines.append(f"- 检查：{p['check']}")
+        for r in p.get("rejected") or []:
+            lines += [f"- 没用的一稿（{r.get('check') or '—'}）", "```text", _clip(r.get("raw", "")), "```"]
+        if p.get("prompt"):
+            lines += ["**它看到的（图片略）**", "```text",
+                      _clip("\n\n".join(f"[{m['role']}]\n{m['content']}" for m in p["prompt"]), 8000), "```"]
     elif name == "decide_response":
         if p.get("reasoning"):
             lines += ["**reasoning_content**", "```text", _clip(p["reasoning"]), "```"]
@@ -276,6 +298,8 @@ class Bridge:
         self.app.post("/api/llm/providers")(self.api_providers_set)
         self.app.post("/api/llm/providers/test")(self.api_providers_test)
         self.app.post("/api/llm/ping")(self.api_llm_ping)
+        self.app.get("/api/gem")(self.api_gem)
+        self.app.post("/api/gem")(self.api_gem_action)
         self.app.get("/api/wechat/sandbox")(self.api_wechat_sandbox)
         self.app.post("/api/wechat/sandbox")(self.api_wechat_sandbox_action)
         self.app.get("/api/wechat/qr.png")(self.api_wechat_qr)
@@ -739,6 +763,46 @@ class Bridge:
             return {"answered": True, "reply": str(reply).strip()[:40], "ms": round((time.monotonic() - started) * 1000)}
         return await self._control(request, act)
 
+    def _gem(self):
+        gem = getattr(getattr(self.hub, "focus", None), "gem", None)
+        if gem is None:
+            raise ValueError("微调模型只在 focus 主循环里可用")
+        return gem
+
+    async def api_gem(self):
+        """The fine-tuned model (docs/FINETUNE.md): switch, version, files, process, health."""
+        try:
+            return {"ok": True, **(await self._gem().status())}
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+
+    async def api_gem_action(self, request: Request):
+        """{action: "try", channel, chat, meaning?}: what it would say in that chat now — nothing is
+        sent. {action: "restart"}: reload the local server (e.g. after replacing the model file)."""
+        async def act(body):
+            gem = self._gem()
+            action = str(body.get("action") or "")
+            if action == "restart":
+                await asyncio.to_thread(gem.stop)
+                return {"result": await asyncio.to_thread(gem.sync)}
+            if action != "try":
+                raise ValueError("action 只能是 try / restart")
+            if not gem.opts.enabled:
+                raise ValueError("先在上面打开「用微调模型写回复」")
+            if not await gem.ready():
+                raise ValueError("模型服务还没准备好（刚打开要等十几秒加载）")
+            key = (str(body.get("channel") or "wechat"), str(body.get("chat") or ""))
+            if not key[1]:
+                raise ValueError("选一个聊天")
+            meaning = "" if gem.v1 else str(body.get("meaning") or "").strip()[:1000]
+            lines, plan, trace = await gem.write(key, meaning=meaning)
+            return {"lines": lines, "gaps": plan.get("gaps"), "stickers": {str(k): Path(v).name for k, v in
+                                                                         (plan.get("stickers") or {}).items()},
+                    "raw": trace["raw"], "skip": trace["skip"], "mode": trace["mode"],
+                    "seconds": trace["seconds"], "usage": trace["usage"], "dropped": trace["dropped"],
+                    "prompt": trace["prompt"]}
+        return await self._control(request, act)
+
     async def api_providers_test(self, request: Request):
         """{name} or {base_url, api_key}: list the service's models (GET /models). Built-ins without
         a model list (subscription, CLIs) report whether they can answer."""
@@ -1183,6 +1247,11 @@ class Bridge:
             focus = getattr(self.hub, "focus", None)
             if focus is not None:
                 focus.reload_models()      # thinking / writing switch on the next call
+        if any(name.startswith("gem.") for name in result.changed):
+            gem = getattr(getattr(self.hub, "focus", None), "gem", None)
+            if gem is not None:
+                # load / stop the local model in the background; replies use it once it answers /health
+                asyncio.create_task(asyncio.to_thread(gem.sync))
         if self.hub.gate:
             self.hub.gate.hold_seconds = self.cfg.wechat.confirm_seconds
             for key in self.hub.gate.pending:

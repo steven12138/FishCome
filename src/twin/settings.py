@@ -164,6 +164,30 @@ SCHEMA: tuple[Section, ...] = (
         Field("draw_fallback", "lines", "画图的备用（一行一个）",
               "前一个画不出来就换下一个；订阅模型都不行时最后用 codex CLI 再试一次。"),
     ), page="models"),
+    Section("gem", "微调的嘴（gem）", (
+        Field("enabled", "bool", "用微调模型写回复",
+              "用主人聊天记录训练的本地模型来说话（planner 照旧决定说不说）。打开时在本机加载模型，"
+              "关掉时停掉、释放显存；切换不用重启。猫娘模式、要原样发的内容、刚查到要转述的东西仍由上面的「写回复」模型来写。"),
+        Field("version", "select", "模型版本",
+              "v2：给 planner 看主人的第一反应，planner 定下说什么之后再用主人的说法说出来；"
+              "v1：第一版（原版），只会接着聊天往下写，planner 的意图和查到的东西它看不到，这类回复仍由「写回复」模型来写。"
+              "要和模型文件对应。", options=("v2", "v1")),
+        Field("base_url", "str", "模型服务地址", "本机 llama-server 的 OpenAI 兼容地址。"),
+        Field("model_file", "str", "模型文件（GGUF）", "相对路径先找 profile 目录，再找仓库目录；留空 = 不自己起服务，只连上面的地址。"),
+        Field("mmproj_file", "str", "看图模块（mmproj）", "留空 = 不看图。"),
+        Field("stickers", "str", "表情名字表", "导出时生成的 stickers.json；模型写 [表情:名字] 时按它发出原图。"),
+        Field("server_bin", "str", "llama-server 路径"),
+        Field("context", "int", "上下文长度", "", min=1024, max=32768),
+        Field("idle_unload_minutes", "float", "闲置多久释放显存（分钟）", "0 = 一直占着；下一次用时自动重新加载（多两三秒）。", min=0, max=1440),
+        Field("cache_ram_mb", "int", "提示词缓存（MB 内存）", "切回别的聊天时复用算过的部分，越大命中越多。", min=0, max=32768),
+        Field("check", "bool", "发出去前检查一遍",
+              "后台模型看一眼它写的话，只回「是/否」：翻译有没有走样、加料，第一反应接不接得上、有没有编事实。"
+              "「否」就让它重写一次，还不行就用「写回复」模型的原话（第一反应则不给 planner 看）。多一两秒。"),
+        Field("retries", "int", "检查不过时重写几次", "", min=0, max=3),
+        Field("max_tokens", "int", "最多写多少 token", "一轮话通常一两百 token；输出格式在生成时就限定成一行一条。", min=64, max=1024),
+        Field("temperature", "float", "temperature", "", min=0, max=2),
+        Field("top_p", "float", "top_p", "", min=0, max=1),
+    ), help="模型和表情从 data/gem/ 读取；进程日志在 data/logs/gem.log。", page="models"),
     Section("llm_advanced", "模型（旧字段）", (
         Field("codex_model", "str", "Codex OAuth 模型", "留空用 Codex CLI 默认模型。"),
         Field("model", "str", "后台模型名（旧）", "后台选内置的 codex_cli / claude_cli 等时用。"),
@@ -216,11 +240,14 @@ FALLBACKS = {"focus_fallback": "focus", "writer_fallback": "writer", "fallback":
 DRAW = ("draw_model", "draw_fallback")      # subscription models only, stored as bare model names
 
 LIVE_SECTIONS = {"agent": "agent", "wechat": "wechat", "groups": "groups", "llm": "llm",
-                 "exploration": "exploration", "mind": "mind", "telegram": "telegram"}
+                 "exploration": "exploration", "mind": "mind", "telegram": "telegram", "gem": "gem"}
 
 
 def _target(cfg: Config, section: str):
     return getattr(cfg, LIVE_SECTIONS[section]) if section in LIVE_SECTIONS else None
+
+
+OPTION_LABELS = {("gem", "version"): {"v2": "v2 · 第一反应 + 用主人的说法说", "v1": "v1 · 原版（只会接着聊天写）"}}
 
 
 def _current(cfg: Config, section: str, key: str) -> Any:
@@ -259,6 +286,8 @@ def describe(cfg: Config) -> dict:
                 choices = model_choices(cfg, allow_same=f.key == "writer_backend")
                 item["options"] = [value for value, _ in choices]
                 item["option_labels"] = dict(choices)
+            if (section.section, f.key) in OPTION_LABELS:
+                item["option_labels"] = OPTION_LABELS[(section.section, f.key)]
             if f.min is not None:
                 item["min"] = f.min
             if f.max is not None:

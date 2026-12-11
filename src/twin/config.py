@@ -199,6 +199,29 @@ class ExplorationConfig:
 
 
 @dataclass
+class GemConfig:
+    """The fine-tuned mouth (docs/FINETUNE.md): a local llama-server with the owner-trained model."""
+    enabled: bool = False          # write replies with it (switchable live from the console)
+    version: str = "v2"            # v2: instinct + translate (docs/FINETUNE.md §6); v1: the first model, continue-only
+    base_url: str = "http://127.0.0.1:8780/v1"
+    model_file: str = "data/gem/gem-e4b-twin-v2-Q8_0.gguf"        # relative: profile dir, then repository
+    mmproj_file: str = "data/gem/mmproj-gem-e4b-twin.gguf"
+    stickers: str = "data/gem/stickers.json"               # the owner's named stickers (export.py)
+    server_bin: str = "data/gem/llama.cpp/build/bin/llama-server"
+    context: int = 16384        # a long chat with pictures can pass 12k tokens (seen in the held-out runs)
+    threads: int = 6               # performance cores; the GPU does the work
+    cache_ram_mb: int = 2048     # prompt cache in RAM; ~100MB a chat, so ~20 chats; 4096 held ~6GB RSS in a test
+    idle_unload_minutes: float = 10  # the server frees VRAM after this long unused (0 = never)
+    temperature: float = 0.8
+    top_p: float = 0.95
+    max_tokens: int = 320       # a long turn is ~150 tokens; the grammar keeps it to lines
+    timeout: float = 60.0
+    check: bool = True          # the background model answers 是/否 before gem's lines go out
+    check_timeout: float = 20.0
+    retries: int = 1            # another sample when the check says 否 or nothing usable came out
+
+
+@dataclass
 class Config:
     root: Path
     env: dict[str, str]
@@ -210,6 +233,7 @@ class Config:
     mind: MindConfig = field(default_factory=MindConfig)
     exploration: ExplorationConfig = field(default_factory=ExplorationConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
+    gem: GemConfig = field(default_factory=GemConfig)
     rhythm: dict[str, Any] = field(default_factory=dict)
     contacts: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-contact overrides: tier, notes, rhythm
 
@@ -256,6 +280,7 @@ def load_config(root: Path | None = None) -> Config:
     _fill(cfg.mind, raw.get("mind", {}))
     _fill(cfg.exploration, raw.get("exploration", {}))
     _fill(cfg.brain, raw.get("brain", {}))
+    _fill(cfg.gem, raw.get("gem", {}))
     # Deployment overrides (deploy/compose.yaml): where the browser and search containers are.
     for name, section, key in (("TWIN_BROWSER_WS", cfg.exploration, "browser_ws"),
                                ("TWIN_SEARCH_URL", cfg.exploration, "search_url"),

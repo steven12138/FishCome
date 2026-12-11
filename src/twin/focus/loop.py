@@ -116,6 +116,13 @@ class FocusLoop:
             self.shelf.stock()              # what's already in the chats, before the first turn
         except Exception as error:
             log.warning("meme shelf: initial stocking failed: %s", error)
+        # The fine-tuned mouth (docs/FINETUNE.md): its local server follows the console switch.
+        from .gem import Gem
+        self.gem = Gem(self)
+        try:
+            log.info("gem: %s", self.gem.sync())
+        except Exception as error:
+            log.warning("gem: server sync failed: %s", error)
         self.memory.me =" / ".join(dict.fromkeys(
             n for n in (self.cfg.agent.self_identity.strip(), self.cfg.agent.owner_name.strip()) if n))
         self._people_key: tuple | None = None
@@ -949,6 +956,12 @@ class FocusLoop:
         self.shown_images = []      # pictures a tool put in front of me this turn (the sticker panel)
         images = self._native_images(key, batch or [])
         image_parts = await self._image_parts(images) if images else []
+        self.gem.instincts.pop(tuple(key), None)
+        if batch and key[0] == "wechat":
+            # The owner's own first reaction (fine-tuned model, docs/FINETUNE.md §6): in view
+            # while deciding; the decision stays the planner's.
+            if instinct := await self.gem.instinct(key):
+                self.mind.add_note(instinct)
         if key == MAIN:
             # Nothing open: whatever it does is about other chats, so the social tools are in hand.
             self.loaded_tools = ["list_chats", "open_chat", "search_messages"]
@@ -1233,6 +1246,7 @@ class FocusLoop:
             "willingness_to_learn": str(args.get("willingness_to_learn") or ""),
             "certainty": str(args.get("certainty") or ""),
         }
+        speech["instinct"] = bool(args.get("instinct"))
         if speech["certainty"] == "sure" and self.looked_up:
             # One search is something I read, not something I know: say it the way you'd pass on news.
             speech["certainty"] = "think_so"
@@ -1288,10 +1302,10 @@ class FocusLoop:
                 "draft": draft, "newer": [m.render(200) for m in new], "at": why})
 
         while True:
-            lines, content = await self._compose(key, analyze=analyze, style=style, target=target, speech=speech,
-                                                 images=images, planner_words=planner_words,
-                                                 interrupted=interrupted, draft=draft,
-                                                 mentions=extras["mentions"])
+            lines, content, plan = await self._compose(key, analyze=analyze, style=style, target=target,
+                                                       speech=speech, images=images, planner_words=planner_words,
+                                                       interrupted=interrupted, draft=draft,
+                                                       mentions=extras["mentions"])
             if not lines and not content and not post:
                 if interrupted:
                     self.store.trace(self.turn_id, key, "dropped_after_glance", {
@@ -1317,7 +1331,7 @@ class FocusLoop:
                 # Pasted from Telegram the way the owner does: the post whole, its picture, then my words.
                 await self.forward_post(key, post)
                 forwarded, reviewed = True, True
-            sent = await self.speak(key, lines, content, target, forced=reviewed or bool(newer), **extras)
+            sent = await self.speak(key, lines, content, target, forced=reviewed or bool(newer), plan=plan, **extras)
             if (isinstance(sent, dict) and "_newer" in sent and not sent.get("sent") and review and not reviewed):
                 # New lines showed up just as the first bubble was about to go. The reader may not
                 # have stored them yet: give it a moment, then the same single glance.
@@ -1329,7 +1343,7 @@ class FocusLoop:
                     glance(fresh, lines, content, "before_sending")
                     continue
                 reviewed = True
-                sent = await self.speak(key, lines, content, target, forced=True, **extras)
+                sent = await self.speak(key, lines, content, target, forced=True, plan=plan, **extras)
             break
         if isinstance(sent, dict):
             sent.pop("_newer", None)
@@ -1411,22 +1425,65 @@ class FocusLoop:
     async def _compose(self, key, *, analyze: str, style: str, target: str, speech: dict, images,
                        planner_words: str, interrupted: list[Message],
                        draft: list[str] | None = None,
-                       mentions: list[str] | tuple[str, ...] = ()) -> tuple[list[str], str]:
-        """The writer's words as messages. Everything about what goes out — tone, length, whether
-        the planner's exact `content` is included, staying in character — is decided by the model
-        from its prompt; nothing here filters, matches or rewrites its output."""
+                       mentions: list[str] | tuple[str, ...] = ()) -> tuple[list[str], str, dict]:
+        """The writer's words as messages, and how to send them (plan: gaps, stickers). Everything
+        about what goes out — tone, length, whether the planner's exact `content` is included,
+        staying in character — is decided by the model; nothing here filters, matches or rewrites it.
+
+        With the fine-tuned model on (docs/FINETUNE.md §6): reply(instinct=true) sends the owner's
+        first reaction as is; otherwise the writer settles what to say and the model says it the
+        owner's way. Model v1 (continue-only) writes the reply itself when it needs nothing it
+        can't see. Cat mode, verbatim code/links, or the model failing: the writer's lines."""
         from . import replyer
+        why_not = await self.gem.route(key, planner_words, speech)
+        if not why_not and self.gem.v1:
+            # The first model writes the reply itself, from the chat alone.
+            try:
+                lines, plan, trace = await self.gem.write(key)
+                self.store.trace(self.turn_id, key, "reply_request", {**trace, "analyze": analyze, "speech": speech,
+                                                                     "target": target})
+                return lines, "", plan
+            except Exception as error:
+                log.warning("gem v1 failed, using the writer: %s", error)
+                why_not = f"v1 failed: {type(error).__name__}: {error}"[:200]
+        if not why_not and speech.get("instinct") and not interrupted:
+            # The planner took the owner's first reaction as is: send it, no writer.
+            try:
+                kept = self.gem.take_instinct(key)
+                if kept:
+                    lines, plan = kept
+                    trace = {"writer": "gem", "mode": "instinct_kept", "lines": lines, "gaps": plan.get("gaps")}
+                else:          # something came in since: react again to what's there now
+                    lines, plan, trace = await self.gem.write(key)
+                if lines:
+                    self.store.trace(self.turn_id, key, "reply_request", {**trace, "analyze": analyze,
+                                                                         "speech": speech, "target": target})
+                    return lines, "", plan
+                # its instinct now is to let it pass, but the planner wants to speak: write, then translate
+            except Exception as error:
+                log.warning("gem instinct failed, using the writer: %s", error)
+                why_not = f"instinct failed: {type(error).__name__}: {error}"[:200]
         try:
             raw, trace = await replyer.write(self, key, analyze=analyze, style=style, target=target, speech=speech,
                                               images=images, interrupted=interrupted or None, exact=planner_words,
-                                              draft=draft or None, mentions=mentions)
+                                              draft=draft, mentions=mentions)
         except Exception as error:
-            log.exception("replyer failed")
+            log.warning("reply writer failed: %s", error)
             raise RuntimeError(f"嘴写不出来：{type(error).__name__}: {error}") from error
         lines = self.split_lines(raw)
         self.store.trace(self.turn_id, key, "reply_request", {**trace, "analyze": analyze, "style": style,
-                                                             "target": target, "lines": lines, "content": planner_words})
-        return lines, ""
+                                                             "target": target, "lines": lines, "content": planner_words,
+                                                             "gem": why_not})
+        if lines and not why_not:
+            # The writer settled what to say; the fine-tuned model says it the owner's way.
+            try:
+                said, plan, gem_trace = await self.gem.write(key, meaning=" ".join(lines))
+                self.store.trace(self.turn_id, key, "gem_translate", gem_trace)
+                if said:
+                    return said, "", plan
+            except Exception as error:
+                log.warning("gem translate failed, sending the writer's lines: %s", error)
+        return lines, "", {}
 
     def pace(self, key) -> str:
         """How much I've been talking here lately — a fact for the model to weigh, not a limit."""
@@ -1566,7 +1623,7 @@ class FocusLoop:
         return dataclasses.replace(target, msg_id=str(max(ids)))
 
     async def speak(self, key, lines: list[str], content: str, target_id: str, forced: bool = False,
-                    quote: bool = False, mentions: list[str] | tuple[str, ...] = ()):
+                    quote: bool = False, mentions: list[str] | tuple[str, ...] = (), plan: dict | None = None):
         from ..rhythm import Rhythm
         target = self.aim(key, target_id)
         style = self.hub.agent.baseline()
@@ -1574,8 +1631,16 @@ class FocusLoop:
         out = list(lines) + ([content] if content else [])
         # Reaction time: sampled from the owner's real reply latency, minus the time already spent thinking.
         react = min(12.0, max(0.0, rhythm.latency(style) - (time.time() - self.turn_started)))
+        plan = plan or {}
+        gaps = plan.get("gaps") or []
+        stickers = plan.get("stickers") or {}
         for i, line in enumerate(out):
-            await asyncio.sleep(rhythm.gap(line, style) if i else max(react, min(3.0, rhythm.gap(line, style))))
+            if i and i < len(gaps) and gaps[i] is not None:
+                # the fine-tuned mouth wrote the gap itself, learned from the owner's own bubbles
+                pause = min(20.0, max(0.4, float(gaps[i])))
+            else:
+                pause = rhythm.gap(line, style)
+            await asyncio.sleep(pause if i else max(react, min(3.0, rhythm.gap(line, style))))
             if (not i and not forced and react > 1 and self.stale_drops.get(key, 0) < 1
                     and key == self.mind.focus
                     and (newer := self.newer(key, self.mind.state.screen_until))):
@@ -1588,6 +1653,14 @@ class FocusLoop:
             # Once the first bubble is out (or I decided to send regardless), the rest of what I was
             # typing goes out too: no freshness check, or the room talking on cuts me off mid-thought.
             check = not i and not forced
+            if i in stickers:
+                # one of the owner's own stickers, sent as the original file
+                if not self.tools._image_guard(key, stickers[i]):
+                    try:
+                        await self.hub.deliver_image(target, stickers[i])
+                    except (DeliveryError, ValueError, OSError) as error:
+                        log.warning("gem sticker not sent: %s", error)
+                continue
             try:
                 extras = {"quote": bool(quote and target_id), "mentions": list(mentions)} if not i else {}
                 await self.hub.deliver(self.seen_target(key, target) if check else target, line,

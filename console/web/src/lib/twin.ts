@@ -2,6 +2,36 @@
 // (same origin, /api proxied), plus the shared polling state every view reads.
 import { useSyncExternalStore } from 'react';
 
+export type TwinGemFile = { value: string; path: string; exists: boolean; mb: number };
+export type TwinGem = {
+	ok: boolean;
+	error?: string;
+	enabled: boolean;
+	version: string;
+	base_url: string;
+	model: TwinGemFile;
+	mmproj: TwinGemFile;
+	found: { value: string; mb: number; mmproj: string }[];
+	stickers: { named: number; files: number };
+	pid: number | null;
+	ready: boolean;
+	managed: boolean;
+	started: number;
+	log: string[];
+};
+export type TwinGemTry = {
+	lines: string[];
+	gaps: (number | null)[];
+	stickers: Record<string, string>;
+	raw: string;
+	skip: boolean;
+	mode: string;
+	seconds: number;
+	usage: { prompt_tokens?: number; completion_tokens?: number; cached_tokens?: number };
+	dropped: string[];
+	prompt: { role: string; content: string }[];
+};
+
 export type TwinMessage = {
 	channel: string;
 	chat_id: string;
@@ -233,6 +263,10 @@ export const twin = {
 	}) => call<TwinInitiative>('/api/initiative', body),
 	summarizeInterests: (body: { chat?: string; all?: boolean }) =>
 		call<{ interests?: string[]; started?: number }>('/api/initiative/summarize', body),
+	gem: () => call<TwinGem>('/api/gem'),
+	gemTry: (channel: string, chat: string, meaning: string) =>
+		call<TwinGemTry>('/api/gem', { action: 'try', channel, chat, meaning }),
+	gemRestart: () => call<{ result: string }>('/api/gem', { action: 'restart' }),
 	saveSettings: (settings: Record<string, Record<string, unknown>>) =>
 		call<TwinSettings & { changed: string[]; restart: string[] }>('/api/settings', { settings })
 };
