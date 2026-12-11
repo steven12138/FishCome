@@ -70,9 +70,6 @@ REPLY = _fn("reply", ("在当前打开的聊天里发言；先想清社交行为
                              "description": "你现在想不想花力气学/查这个话题"},
     "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"],
                     "description": "篇幅兜底；优先听 target_length"},
-    "instinct": {"type": "boolean", "description": (
-        "可选：上面有【主人的第一反应】、而它正好就是你想说的时候填 true，原样照它发（行、节奏、表情都按它）。"
-        "要说别的、要带查到的东西或打算，就不填，照常写意图")},
     "content": {"type": "string", "description": "可选，只放必须一字不差发出的东西：代码、运行结果/报错原文。普通的话不要放这里（会由你的嘴来说）；主动分享不放链接，想说的点写进 chat_anlyze"},
     "news_id": {"type": "integer", "description": (
         "可选：转发一条频道帖文（read_news 里的编号）。帖文全文原样贴成一条，有配图紧跟着发图，"
@@ -700,7 +697,13 @@ class Toolbox:
             return {"error": "这张图的文件不见了"}
         if refusal := self._image_guard(key, str(image)):
             return {"error": refusal}
-        sent = await self.loop.send_image(key, str(image), caption)
+        try:
+            sent = await self.loop.send_image(key, str(image), caption)
+        except Exception as error:     # WeChat said no or gave no receipt: a result, not a crash
+            shelf.used(meme["id"])       # it may well have gone out; don't send the same one again soon
+            unsure = getattr(error, "code", "") == "unconfirmed"
+            return {"error": ("微信没给回执，表情可能已经发出去了，也可能没有；别再发一次，看看聊天记录" if unsure
+                              else f"表情没发出去：{error}")[:200], "id": meme["id"]}
         if sent in ("sent", "preview"):
             shelf.used(meme["id"])
         out = {"result": sent, "id": meme["id"], "description": meme["description"][:120]}

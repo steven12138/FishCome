@@ -163,8 +163,9 @@ class Life:
             if minutes is None:
                 found = _re.search(r"(\d+) 分钟", data.get("summary", ""))
                 minutes = int(found.group(1)) if found else 30
-            self.history.append({"kind": kind, "label": ACTIVITIES[kind]["label"], "note": "",
-                                 "start": ts, "minutes": int(minutes)})
+            note = str(data.get("summary", "")).partition("：")[2]
+            self.history.append({"kind": kind, "label": ACTIVITIES[kind]["label"], "note": note,
+                                 "start": ts, "minutes": int(minutes), "turn_id": data.get("turn_id", "")})
 
     def slept_minutes(self, hours: float = 18) -> int:
         """Minutes actually spent asleep in the last `hours` (overlapping activities don't double count)."""
@@ -312,11 +313,24 @@ class Life:
                 "label": "选下一件事", "system": system, "prompt": material, "raw": raw,
                 "reasoning": getattr(llm, "last_reasoning", "") or "", "seconds": round(time.time() - started, 1)})
 
+    def resume(self) -> Activity | None:
+        """After a restart: the activity that was still going on, instead of choosing anew (every
+        reload used to start a new activity, so the day was full of one-minute stretches)."""
+        self.restore()
+        if not self.history:
+            return None
+        last = self.history[-1]
+        until = last["start"] + 60 * last["minutes"]
+        if until - time.time() < 60:
+            return None
+        return Activity(last["kind"], last["start"], until, last.get("note", ""))
+
     async def run(self):
         self.poke = asyncio.Event()
+        resumed = self.resume()
         while not self.closed:
             self.poke.clear()
-            self.current = await self.choose()
+            self.current, resumed = (resumed or await self.choose()), None
             focus = getattr(self.hub, "focus", None)
             if focus is not None and hasattr(focus, "activity_changed"):
                 focus.activity_changed(self.current)

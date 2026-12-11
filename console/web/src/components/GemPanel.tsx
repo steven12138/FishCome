@@ -125,7 +125,7 @@ export default function GemPanel({ draft, setValue }: { draft: Record<string, an
 						{gem.version !== 'v1' && (
 							<input
 								className={inputCls}
-								placeholder="要说的意思（空着 = 看它的第一反应）"
+								placeholder="要说的意思（它只负责换成主人的说法）"
 								value={meaning}
 								onChange={(e) => setMeaning(e.currentTarget.value)}
 							/>

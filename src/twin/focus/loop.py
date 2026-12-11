@@ -962,12 +962,6 @@ class FocusLoop:
         self.shown_images = []      # pictures a tool put in front of me this turn (the sticker panel)
         images = self._native_images(key, batch or [])
         image_parts = await self._image_parts(images) if images else []
-        self.gem.instincts.pop(tuple(key), None)
-        if batch and key[0] == "wechat":
-            # The owner's own first reaction (fine-tuned model, docs/FINETUNE.md §6): in view
-            # while deciding; the decision stays the planner's.
-            if instinct := await self.gem.instinct(key):
-                self.mind.add_note(instinct)
         if key == MAIN:
             # Nothing open: whatever it does is about other chats, so the social tools are in hand.
             self.loaded_tools = ["list_chats", "open_chat", "search_messages"]
@@ -1254,7 +1248,6 @@ class FocusLoop:
             "willingness_to_learn": str(args.get("willingness_to_learn") or ""),
             "certainty": str(args.get("certainty") or ""),
         }
-        speech["instinct"] = bool(args.get("instinct"))
         if speech["certainty"] == "sure" and self.looked_up:
             # One search is something I read, not something I know: say it the way you'd pass on news.
             speech["certainty"] = "think_so"
@@ -1438,9 +1431,8 @@ class FocusLoop:
         about what goes out — tone, length, whether the planner's exact `content` is included,
         staying in character — is decided by the model; nothing here filters, matches or rewrites it.
 
-        With the fine-tuned model on (docs/FINETUNE.md §6): reply(instinct=true) sends the owner's
-        first reaction as is; otherwise the writer settles what to say and the model says it the
-        owner's way. Model v1 (continue-only) writes the reply itself when it needs nothing it
+        With the fine-tuned model on (docs/FINETUNE.md §6): the writer settles what to say and the
+        model says it the owner's way (only the flavour; it never decides content). Model v1 (continue-only) writes the reply itself when it needs nothing it
         can't see. Cat mode, verbatim code/links, or the model failing: the writer's lines."""
         from . import replyer
         why_not = await self.gem.route(key, planner_words, speech)
@@ -1454,23 +1446,6 @@ class FocusLoop:
             except Exception as error:
                 log.warning("gem v1 failed, using the writer: %s", error)
                 why_not = f"v1 failed: {type(error).__name__}: {error}"[:200]
-        if not why_not and speech.get("instinct") and not interrupted:
-            # The planner took the owner's first reaction as is: send it, no writer.
-            try:
-                kept = self.gem.take_instinct(key)
-                if kept:
-                    lines, plan = kept
-                    trace = {"writer": "gem", "mode": "instinct_kept", "lines": lines, "gaps": plan.get("gaps")}
-                else:          # something came in since: react again to what's there now
-                    lines, plan, trace = await self.gem.write(key)
-                if lines:
-                    self.store.trace(self.turn_id, key, "reply_request", {**trace, "analyze": analyze,
-                                                                         "speech": speech, "target": target})
-                    return lines, "", plan
-                # its instinct now is to let it pass, but the planner wants to speak: write, then translate
-            except Exception as error:
-                log.warning("gem instinct failed, using the writer: %s", error)
-                why_not = f"instinct failed: {type(error).__name__}: {error}"[:200]
         try:
             raw, trace = await replyer.write(self, key, analyze=analyze, style=style, target=target, speech=speech,
                                               images=images, interrupted=interrupted or None, exact=planner_words,

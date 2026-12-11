@@ -54,7 +54,7 @@ STAGE_TITLES = {
     "delivery": "发送", "delivery_skipped": "发送跳过",
     "turn_end": "本轮结束", "error": "错误", "cat_voice_retry": "猫娘语气重写", "self_review": "发送前自审", "llm_call": "模型调用", "core_request": "这轮看到的东西", "core_step": "想和动作", "core_fallback": "改用普通流程", "voice": "按本人口吻改写",
     "meme_pick": "挑表情", "planner_request": "看到的上下文（一份）", "planner_response": "想法和动作", "reply_request": "嘴：写出要说的话",
-    "gem_instinct": "主人的第一反应（微调模型）", "gem_translate": "微调模型：用主人的说法说出来",
+    "gem_instinct": "主人的第一反应（微调模型，已停用）", "gem_translate": "微调模型：用主人的说法说出来",
 }
 
 
@@ -795,6 +795,8 @@ class Bridge:
             if not key[1]:
                 raise ValueError("选一个聊天")
             meaning = "" if gem.v1 else str(body.get("meaning") or "").strip()[:1000]
+            if not gem.v1 and not meaning:
+                return JSONResponse({"error": "v2 只做改写：写一句要说的意思"}, status_code=400)
             lines, plan, trace = await gem.write(key, meaning=meaning)
             return {"lines": lines, "gaps": plan.get("gaps"), "stickers": {str(k): Path(v).name for k, v in
                                                                          (plan.get("stickers") or {}).items()},

@@ -1,12 +1,12 @@
 """The fine-tuned model ("gem"): trained on the owner's own WeChat history (docs/FINETUNE.md §6).
 
-One model, three uses, trained together:
+Trained with three uses (instinct, translate, [不回]); Twin uses only one of them:
 
-* instinct — given the chat, what the owner would say next (the first `[+Δ]` is how soon), or
-  `[不回]` when the owner would let it pass. Shown to the planner at the start of a turn;
-* translate — the same, with `（要说的意思：…）` at the end: the planner's / writer's meaning said
-  the way the owner says things (bubbles, gaps, stickers);
-* the planner still decides; with `instinct: true` on reply it sends the instinct as is.
+* translate — the writer settles what to say; the model says that meaning the way the owner says
+  things (bubbles, gaps, stickers), with `（要说的意思：…）` at the end of the prompt. It restyles;
+  it never decides content. (The instinct — the owner's free first reaction, shown to the planner
+  and sendable as is — was dropped 2026-12-11: on the agent's own account it spoke as the owner,
+  "鱼说的", and the planner sent those lines; see docs/FINETUNE.md §6.3.)
 
 The first half of this file is the sample format, shared with the training export
 (data/finetune/export.py imports it): whatever the model saw in training, Twin builds here from
@@ -63,14 +63,7 @@ body ::= "[表情:" [^\]\n]+ "]" | [^\[「\n ] [^\n]*
 CHECK_TRANSLATE = """You review one WeChat message before it is sent. The person ("我") meant to say MEANING; a model rewrote it in that person's own texting style, as a few short lines. Decide whether the rewrite can be sent as is.
 
 Rewriting normally changes things, and that is fine: 你 vs 您, particles, slang, dropped politeness or filler, lines split or merged, different wording, an added sticker.
-It fails only if: the meaning changed or flipped; something that matters was lost (the question being asked, a fact, a name, a number, a link); a fact that is not in MEANING was added; unrelated text, a chat log, or garbage got in. When unsure, it passes."""
-CHECK_INSTINCT = """You review a reply before it is sent in a WeChat chat. Below are the last messages of the chat and the lines "我" is about to send. Short, casual, joking, perfunctory, or sticker-only replies are all fine, and so is not answering a question fully.
-
-It fails if any of these hold:
-- it does not follow what was last being talked about: it answers something else, talks past it, or is garbled or cut off mid-thought;
-- it asserts something the chat gives no basis for: a computed result or number, a technical or factual claim, a time, place, plan, or something "I" did or know;
-- it contradicts what was just said;
-- a chat log, quote block, or garbage got in."""
+It fails only if: the meaning changed or flipped; something that matters was lost (the question being asked, a fact, a name, a number, a link); a fact that is not in MEANING was added; unrelated text, a chat log, or garbage got in; it speaks as the wrong person (see WHO IS "我"). When unsure, it passes."""
 SYSTEM_V1 = ("这是微信{kind}「{title}」，现在是 {when}。你是这段聊天里的“我”，用我平时的说话方式回复。"
              "每行是一条单独发出的消息，行首 [+4s] 是离上一条消息过了多久。")
 SYSTEM = ("这是微信{kind}「{title}」，现在是 {when}。你是这段聊天里的“我”，用我平时的说话方式回复。"
@@ -410,7 +403,6 @@ class Gem:
         self._names: tuple[float, dict[str, str], dict[str, Path]] = (0.0, {}, {})
         self._started = 0.0
         self._banned: list[list] | None = None     # token ids of the thinking markers, per server start
-        self.instincts: dict[tuple, tuple[float, list[str], dict]] = {}
 
     @property
     def opts(self):
@@ -735,10 +727,24 @@ class Gem:
                           "completion_tokens": usage.get("completion_tokens"),
                           "cached_tokens": timings.get("cache_n")}}
 
+    def who(self) -> str:
+        """Who "我" is in these chats, for the checker. The fine-tune learned to be the owner; on the
+        agent's own account "我" is someone else, and the model's lines can slip into the owner's
+        voice (talking about the agent in the third person, recalling the owner's own doings)."""
+        a = self.cfg.agent
+        owner = "、".join(dict.fromkeys([a.owner_name, *a.owner_names])) or "the owner"
+        if not a.self_identity.strip():
+            return f'"我" is the account owner ({owner}) speaking as themselves.'
+        return (f'"我" is {a.self_identity}, an AI character chatting on {a.owner_name}\'s second WeChat account; '
+                f'people here call it {a.owner_name} / 小{a.owner_name[-1:]} too. It is NOT the owner: the owner is a separate '
+                f'person in these chats, shown as {owner}. The lines must be {a.self_identity} talking as itself. They speak '
+                f'as the wrong person if they talk about {a.owner_name} / {a.self_identity} in the third person as someone '
+                f'else ("{a.owner_name}说的", "我没让他说话"), or claim the owner\'s own doings as "my" own (having trained, '
+                f'set up, or told the bot something).')
+
     async def check(self, lines_: list[Line], meaning: str, said: list[str]) -> tuple[bool, str]:
         """A second opinion before anything goes out: the background model's verdict on whether
-        these lines can be sent (a translation: faithful to the meaning; an instinct: follows the chat
-        and makes nothing up). Off: passes. On but unanswered (rate limit, timeout, no model): does NOT
+        these lines can be sent: faithful to the meaning, said as "我" and nothing else. Off: passes. On but unanswered (rate limit, timeout, no model): does NOT
         pass — an unchecked line from the fine-tune is exactly what the check is there to stop; the
         caller falls back to the writer's own words (translation) or shows the planner nothing."""
         if not self.opts.check:
@@ -750,43 +756,12 @@ class Gem:
         from ..llm.usage import doing
         shown = "\n".join(("我：" if l.me else "") + l.body for l in lines_[-12:])
         out = "\n".join(said)
-        if meaning:
-            rules, text = CHECK_TRANSLATE, f"Recent chat:\n{shown}\n\nMEANING: {meaning}\n\nRewrite:\n{out}"
-        else:
-            rules, text = CHECK_INSTINCT, f"Recent chat:\n{shown}\n\nAbout to send:\n{out}"
+        rules = CHECK_TRANSLATE + "\n\nWHO IS \"我\": " + self.who()
+        text = f"Recent chat:\n{shown}\n\nMEANING: {meaning}\n\nRewrite:\n{out}"
         try:
-            with doing("check gem " + ("translation" if meaning else "first reaction")):
+            with doing("check gem translation"):
                 ok, issues = await verdict(llm, rules, text, timeout=float(self.opts.check_timeout))
         except Exception as error:          # a check that didn't run is not a pass; the reply still goes out
             log.warning("gem check unavailable: %s", error)
             return False, f"UNCHECKED: {type(error).__name__}: {str(error)[:120]}"
         return ok, "ok" if ok else f"NO: {issues or 'no reason given'}"
-
-    async def instinct(self, key) -> str:
-        """The owner's first reaction, as a note for the planner ("" when the model can't be asked).
-        Kept for reply(instinct=true) as long as nothing new comes in."""
-        if self.v1 or await self.route(key):
-            return ""          # v1 was never trained to let things pass; it only writes
-        try:
-            lines, plan, trace = await self.write(key)
-        except Exception as error:
-            log.warning("gem instinct failed: %s", error)
-            return ""
-        newest = max((m.ts for m in self.loop.store.recent(key, 1)), default=0.0)
-        self.instincts[tuple(key)] = (newest, lines, plan)
-        self.loop.store.trace(self.loop.turn_id, key, "gem_instinct", trace)
-        if trace["skip"]:
-            return "【主人的第一反应】这种时候主人一般不接话（只是参考，决定还是你做）。"
-        if not lines:
-            return ""          # nothing usable came out (e.g. only pictures it can't send): no reaction to show
-        when = f"，大概{ago(trace['first_gap'])}后" if trace.get("first_gap") is not None else ""
-        return ("【主人的第一反应】" + when + "会这样回（一行一条；只是参考：合适就 reply 时填 instinct=true 原样发，"
-                "要说别的照常写意图）：\n" + "\n".join(lines))
-
-    def take_instinct(self, key) -> tuple[list[str], dict] | None:
-        """The instinct from this turn, if nothing has come in since it was formed."""
-        kept = self.instincts.get(tuple(key))
-        if not kept:
-            return None
-        newest = max((m.ts for m in self.loop.store.recent(key, 1)), default=0.0)
-        return (kept[1], kept[2]) if newest <= kept[0] and kept[1] else None

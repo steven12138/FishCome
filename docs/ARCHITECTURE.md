@@ -219,7 +219,7 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 |---|---|---|
 | planner（主循环思考 + 工具调用） | `[llm] focus_backend`：`deepseek`（deepseek-flash）或 `codex_http`（ChatGPT 订阅，DeepSeek 兜底） | `focus_effort` 控制推理强度 |
 | writer（写出去的话） | `[llm] writer_backend`：同主循环 / `deepseek` / `codex_http` | 可以和 planner 不同 |
-| 微调模型 | `[gem] enabled` / `version`：本机 llama-server 跑主人数据微调的 gem 4 E4B | v2：每轮开头给 planner 第一反应，writer 定下的意思由它说出来；猫娘、原样代码和链接仍走 writer。v1（原版）：直接续写 |
+| 微调模型 | `[gem] enabled` / `version`：本机 llama-server 跑主人数据微调的 gem 4 E4B | v2：writer 定下的意思由它换成主人的说法（只改说法，不定内容；第一反应已停用）；猫娘、原样代码和链接仍走 writer。v1（原版）：直接续写 |
 | 其他调用（档案、折叠摘要、Life 选择、画图必要性判断…） | 主 LLM（`[llm] backend` + `fallback` 链） | |
 | 看图 | `vision.py`：主 LLM 能看图就用，否则沿 fallback 找能看图的 | 按 md5 缓存 |
 | 画图 | `tools/draw.py`：Codex 的内置生图 | 有冷却/每日上限/必要性检查 |
