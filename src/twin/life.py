@@ -40,12 +40,25 @@ ACTIVITIES: dict[str, dict] = {
     "out":      {"label": "出门/在路上"},
 }
 
-CHOOSE = """你在替主人过日子：决定接下来这段时间在做什么，像这个人真实的一天。
-可选 activity：sleep 睡觉、eat 吃饭、research 做科研/写代码、game 打游戏、browse 上网看感兴趣的东西、phone 刷手机看消息、out 出门/在路上。
-参考：现在的本地时间、主人平时哪些小时在发消息（active_hours，其余时间多半在睡或忙）、刚做过什么（别一直重复同一件）、有几个会话在等回复、兴趣。
-mind_recent 是你这会儿脑子里的事（刚在哪些聊天里聊了什么）：正聊得热闹就别突然去睡或出门，刚答应别人的事就先别跑开。
-sleep 只暂停主动上网和主动发起聊天，收到消息始终由会话处理。用活跃时段作参考，不据此推断主人真的睡了。
-只输出 JSON：{"activity":"phone","minutes":20,"note":"一句话说在干嘛，比如“在烤红薯顺便看手机”"}，minutes 取 20 到 240。"""
+CHOOSE = """You live the owner's day for them: decide what you are doing for the next stretch of time, the way this person's real day goes.
+Activities: sleep, eat, research (research / writing code), game, browse (browse the web for things you are interested in), phone (scroll the phone, read messages), out (out / on the way somewhere).
+
+Picture a real person at this hour who has spent the day so far the way `today` shows, and ask what they are most likely doing now, not what they ought to do. Research comes in blocks of an hour or three with breaks in between; meals come at mealtimes and are not skipped for long; after a long stretch of one thing people get up and eat, scroll, play, go out, or zone out; evenings lean to games and browsing. `today` is what you actually did (hours per activity, the stretch you are in, when you last ate): weigh it. Finishing a chat does not mean going "back" to anything; just pick what fits now.
+`mind_recent` is what is on your mind (which chats, what was said, what you promised): in the middle of a lively conversation do not suddenly go out or to sleep; something you just promised comes first.
+Sleep only pauses browsing and starting conversations on your own; incoming messages are always handled. `active_hours` hints at the owner's rhythm; it is not proof that they are asleep.
+Give your choice with the `choose_activity` tool: minutes from 20 to 240; note is one short natural line in Chinese saying what you are doing (e.g. “在烤红薯顺便看手机”), since it shows up in chats."""
+NEVER_SLEEPS = """
+You do not sleep: do not choose sleep or say you are sleepy or going to bed. Choose rest for a short break (eyes closed, zoning out: no browsing or starting chats, messages still answered). Otherwise pick from eat / research / game / browse / phone / out, and stay awake even when tired."""
+
+
+def _tool(kinds: list[str]) -> list[dict]:
+    return [{"type": "function", "function": {
+        "name": "choose_activity", "description": "What I am doing for the next stretch of time.",
+        "parameters": {"type": "object", "properties": {
+            "activity": {"type": "string", "enum": kinds},
+            "minutes": {"type": "integer", "description": "20 to 240"},
+            "note": {"type": "string", "description": "one short natural line in Chinese: what I am doing"}},
+            "required": ["activity", "minutes", "note"]}}}]
 
 
 @dataclass
@@ -168,43 +181,73 @@ class Life:
         return int(total / 60)
 
     # -- choosing --------------------------------------------------------
+    def today(self, hours: float = 12) -> dict:
+        """The day so far as facts the chooser can weigh: hours per activity (an activity ends when
+        the next one starts, not when it was planned to), the stretch I'm in, when I last ate."""
+        now = time.time()
+        since = now - hours * 3600
+        spans = []
+        for i, h in enumerate(self.history):
+            end = min(h["start"] + 60 * h["minutes"], now,
+                      self.history[i + 1]["start"] if i + 1 < len(self.history) else now)
+            if end > since:
+                spans.append((h["kind"], max(h["start"], since), end))
+        totals = {kind: 0.0 for kind in ACTIVITIES}
+        for kind, start, end in spans:
+            totals[kind] += (end - start) / 3600
+        out = {f"hours_last_{int(hours)}h": {ACTIVITIES[k]["label"]: round(v, 1) for k, v in totals.items()}}
+        if spans:
+            kind, start = spans[-1][0], spans[-1][1]
+            for k, s0, _ in reversed(spans[:-1]):
+                if k != kind:
+                    break
+                start = s0
+            out["current_stretch"] = (f"{ACTIVITIES[kind]['label']}，从 {_bj(start)} 起已经 "
+                                      f"{(now - start) / 3600:.1f} 小时（中间被消息叫起来不算断）")
+        # a meal cut off within minutes (something else chosen right away) wasn't eaten
+        meals = [start for kind, start, end in spans if kind == "eat" and end - start >= 10 * 60]
+        out["last_meal"] = (f"{(now - meals[-1]) / 3600:.1f} 小时前（{_bj(meals[-1])}）"
+                            if meals else f"过去 {int(hours)} 小时没好好吃过")
+        return out
+
+    @staticmethod
+    def _not_my_day(lines: list[str]) -> list[str]:
+        """mind_recent without my own activity log ("做科研/写代码 60 分钟：…", "本来在…被叫起来"):
+        that log is `today`; read back as "what's on my mind" it kept me doing the same thing."""
+        labels = tuple(f"{a['label']} " for a in ACTIVITIES.values())
+        return [line for line in lines
+                if not (line.split("：", 1)[-1].startswith(labels) or "本来在" in line.split("：", 1)[-1])]
+
     async def choose(self) -> Activity:
         self.restore()
         now = time.time()
         never = bool(getattr(self.hub.agent.cfg.agent, "never_sleeps", False))
         mind = getattr(self.hub, "mind", None)
         presence = mind.presence.describe() if mind else {}
-        recent = [h["kind"] for h in self.history[-6:]]
         prompt = {
             "local_time": datetime.now(BJ).strftime("%Y-%m-%d %H:%M %a"),
             "timezone": "Asia/Shanghai（北京时间；按这个安排你的一天）",
             "active_hours": presence.get("active_hours", []),
             "active_hours_note": "active_hours 是机器本地小时，只作参考；你的作息按北京时间。",
             "level_now": round(mind.presence.level(now), 2) if mind else None,
-            "recent": recent,
+            "today": self.today(),
             "waiting_chats": len(mind.queue) if mind else 0,
             "slept_minutes_last_18h": self.slept_minutes(),
             "never_sleeps": never,
             "interests": self.hub.agent.topics()[:8],
             # The same train of thought the chats use: mid-conversation people don't wander off to sleep.
-            "mind_recent": (stream.recent(1500) if (stream := getattr(self.hub, "stream", None)) else []),
+            "mind_recent": self._not_my_day(stream.recent(1500)) if (stream := getattr(self.hub, "stream", None)) else [],
             "just_chatted": (f"刚和「{self.last_partner}」聊完一阵" if self.last_partner else ""),
         }
         kind, minutes, note = None, 30, ""
         store = self.hub.agent.store
         turn = uuid4().hex
         store.trace(turn, ("life", "self"), "turn_start", {"life": "choose", "reason": "上一件事做完了，想想接下来干嘛"})
-        llm = TracedLLM(self.hub.agent.llm, store, turn, label="选下一件事")
-        choice_prompt = CHOOSE
-        if never:
-            choice_prompt += ("\n你不睡觉：不要选 sleep，也不要说自己困了/去睡；"
-                              "可以选 rest 短暂休息（闭眼/放空，不主动上网/发起聊天，但收到消息照常回）。"
-                              "其余从 eat / research / game / browse / phone / out 里选，累了也继续醒着。")
+        system = CHOOSE + (NEVER_SLEEPS if never else "")
+        kinds = [k for k in ACTIVITIES if k != ("sleep" if never else "rest")]
         try:
-            raw = await asyncio.wait_for(llm.complete(choice_prompt, json.dumps(prompt, ensure_ascii=False)), 30)
-            raw = raw.strip().removeprefix("```json").removesuffix("```").strip()
-            data = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])
-            if data.get("activity") in ACTIVITIES:
+            data = await self._ask(store, turn, system, json.dumps(prompt, ensure_ascii=False), kinds)
+            if data.get("activity") in kinds:
                 kind = data["activity"]
                 cap = 60 if kind == "rest" else 120 if kind == "sleep" else 240
                 minutes = max(20, min(cap, int(data.get("minutes", 30))))
@@ -240,6 +283,34 @@ class Life:
         del self.history[:-100]
         log.info("life: now %s for %s min (%s)", activity.label, minutes, note)
         return activity
+
+    async def _ask(self, store, turn: str, system: str, material: str, kinds: list[str]) -> dict:
+        """The choice through a tool (a backend without tools: the JSON it writes). Kept as a life
+        trace like every call of the agent's own loop."""
+        from .llm.usage import doing
+        llm = self.hub.agent.llm
+        started, raw, data = time.time(), "", {}
+        try:
+            with doing("选下一件事"):
+                if hasattr(llm, "chat"):
+                    message = await asyncio.wait_for(llm.chat(
+                        [{"role": "system", "content": system}, {"role": "user", "content": material}], _tool(kinds)), 30)
+                    raw = message.get("content") or ""
+                    for call in message.get("tool_calls") or []:
+                        if call["function"].get("name") == "choose_activity":
+                            raw = call["function"].get("arguments") or "{}"
+                            break
+                else:
+                    raw = await asyncio.wait_for(llm.complete(
+                        system + '\nNo tools here: output only JSON {"activity": ..., "minutes": ..., "note": ...}.',
+                        material), 30)
+            clean = raw.strip().removeprefix("```json").removesuffix("```").strip()
+            data = json.loads(clean[clean.find("{"):clean.rfind("}") + 1])
+            return data if isinstance(data, dict) else {}
+        finally:
+            store.trace(turn, ("life", "self"), "llm_call", {
+                "label": "选下一件事", "system": system, "prompt": material, "raw": raw,
+                "reasoning": getattr(llm, "last_reasoning", "") or "", "seconds": round(time.time() - started, 1)})
 
     async def run(self):
         self.poke = asyncio.Event()
