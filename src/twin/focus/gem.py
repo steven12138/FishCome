@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ..llm.usage import clip as clip_text
+
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -58,15 +60,17 @@ root ::= "[不回]" | line ("\n" line)*
 line ::= "[+" [0-9] [0-9]? [sm] "] " body
 body ::= "[表情:" [^\]\n]+ "]" | [^\[「\n ] [^\n]*
 """
-CHECK_TRANSLATE = ("下面是一段微信聊天的最后几条、“我”想表达的意思，和把这个意思改成“我”平时口吻后的几条消息。"
-                   "改写本来就会变：称呼（你/您）、语气词、口头禅、省掉修饰和客套、拆句并句、换个说法、配个表情，都是正常的。"
-                   "只在这几种情况答否：意思变了或反了；丢了要紧的东西（问的问题、事实、名字、数字、链接）；"
-                   "加进了原意里没有的事实；混进了和原意无关的话、聊天记录、乱码。拿不准就答是。\n"
-                   "只回一行：“是”，或“否 ”加几个字的原因。")
-CHECK_INSTINCT = ("下面是一段微信聊天的最后几条，和“我”打算接着发的几条消息。口语、很短、敷衍、开玩笑、只发表情都正常。"
-                  "只在这几种情况答否：接不上最后在聊的内容（答非所问、自说自话）；凭空说出聊天里看不出来的具体事实"
-                  "（时间、地点、数字、自己做过的事、专业结论）；混进了聊天记录、乱码。拿不准就答是。\n"
-                  "只回一行：“是”，或“否 ”加几个字的原因。")
+CHECK_TRANSLATE = """You review one WeChat message before it is sent. The person ("我") meant to say MEANING; a model rewrote it in that person's own texting style, as a few short lines. Decide whether the rewrite can be sent as is.
+
+Rewriting normally changes things, and that is fine: 你 vs 您, particles, slang, dropped politeness or filler, lines split or merged, different wording, an added sticker.
+It fails only if: the meaning changed or flipped; something that matters was lost (the question being asked, a fact, a name, a number, a link); a fact that is not in MEANING was added; unrelated text, a chat log, or garbage got in. When unsure, it passes."""
+CHECK_INSTINCT = """You review a reply before it is sent in a WeChat chat. Below are the last messages of the chat and the lines "我" is about to send. Short, casual, joking, perfunctory, or sticker-only replies are all fine, and so is not answering a question fully.
+
+It fails if any of these hold:
+- it does not follow what was last being talked about: it answers something else, talks past it, or is garbled or cut off mid-thought;
+- it asserts something the chat gives no basis for: a computed result or number, a technical or factual claim, a time, place, plan, or something "I" did or know;
+- it contradicts what was just said;
+- a chat log, quote block, or garbage got in."""
 SYSTEM_V1 = ("这是微信{kind}「{title}」，现在是 {when}。你是这段聊天里的“我”，用我平时的说话方式回复。"
              "每行是一条单独发出的消息，行首 [+4s] 是离上一条消息过了多久。")
 SYSTEM = ("这是微信{kind}「{title}」，现在是 {when}。你是这段聊天里的“我”，用我平时的说话方式回复。"
@@ -676,11 +680,11 @@ class Gem:
                     got["ok"] = True
                     break
                 if not got["lines"]:
-                    got["ok"], got["check"] = False, "（没写出能发的话）"
+                    got["ok"], got["check"] = False, "NO: nothing sendable came out"
                     continue
                 got["ok"], got["check"] = await self.check(lines_, meaning, got["lines"])
-                if got["ok"]:
-                    break
+                if got["ok"] or got["check"].startswith("UNCHECKED"):
+                    break          # passed, or the checker is down: another sample wouldn't get checked either
         chosen = tries[-1]
         passed = chosen["ok"]
         lines = chosen["lines"] if passed else []
@@ -692,6 +696,16 @@ class Gem:
                  "check": chosen.get("check", ""), "rejected": [
                      {"raw": t["raw"], "check": t.get("check", "")} for t in tries if not t["ok"]],
                  "seconds": round(time.time() - started, 2), "usage": chosen["usage"]}
+        if event := getattr(self.loop, "event", None):          # the console's main-loop timeline
+            last_user = next((m["content"] for m in reversed(visible) if m["role"] == "user"), "")
+            event("model", {
+                "role": "gem", "model": Path(self.opts.model_file).name,
+                "purpose": {"v1": "写回复（v1）", "translate": "翻译成主人的说法", "instinct": "第一反应"}[trace["mode"]],
+                "seconds": trace["seconds"], "usage": trace["usage"], "images": shown,
+                "system": clip_text(visible[0]["content"] if visible else "", 3000), "input": clip_text(last_user, 6000),
+                "input_chars": sum(len(m["content"]) for m in visible),
+                "output": chosen["raw"], "lines": lines, "skip": chosen["skip"], "check": trace["check"],
+                "rejected": trace["rejected"], "tries": len(tries)})
         return lines, {"gaps": trace["gaps"], "stickers": trace["stickers"]}, trace
 
     @staticmethod
@@ -722,27 +736,31 @@ class Gem:
                           "cached_tokens": timings.get("cache_n")}}
 
     async def check(self, lines_: list[Line], meaning: str, said: list[str]) -> tuple[bool, str]:
-        """A second opinion before anything goes out: the background model answers 是/否 on whether
+        """A second opinion before anything goes out: the background model's verdict on whether
         these lines can be sent (a translation: faithful to the meaning; an instinct: follows the chat
-        and makes nothing up). Off, or the checker unreachable: passes, and says so."""
+        and makes nothing up). Off: passes. On but unanswered (rate limit, timeout, no model): does NOT
+        pass — an unchecked line from the fine-tune is exactly what the check is there to stop; the
+        caller falls back to the writer's own words (translation) or shows the planner nothing."""
         if not self.opts.check:
             return True, ""
         llm = getattr(self.loop.hub.agent, "llm", None)
         if llm is None:
-            return True, "（没有可用的检查模型）"
+            return False, "UNCHECKED: no checker model"
+        from ..llm.judge import verdict
+        from ..llm.usage import doing
         shown = "\n".join(("我：" if l.me else "") + l.body for l in lines_[-12:])
         out = "\n".join(said)
         if meaning:
-            system, text = CHECK_TRANSLATE, f"最近的聊天：\n{shown}\n\n想表达的意思：{meaning}\n\n改写后：\n{out}"
+            rules, text = CHECK_TRANSLATE, f"Recent chat:\n{shown}\n\nMEANING: {meaning}\n\nRewrite:\n{out}"
         else:
-            system, text = CHECK_INSTINCT, f"最近的聊天：\n{shown}\n\n打算接着发：\n{out}"
+            rules, text = CHECK_INSTINCT, f"Recent chat:\n{shown}\n\nAbout to send:\n{out}"
         try:
-            answer = (await asyncio.wait_for(llm.complete(system, text), timeout=float(self.opts.check_timeout))).strip()
-        except Exception as error:          # never let the check itself stop a reply
+            with doing("check gem " + ("translation" if meaning else "first reaction")):
+                ok, issues = await verdict(llm, rules, text, timeout=float(self.opts.check_timeout))
+        except Exception as error:          # a check that didn't run is not a pass; the reply still goes out
             log.warning("gem check unavailable: %s", error)
-            return True, f"（检查没跑成：{type(error).__name__}）"
-        answer = answer.splitlines()[0][:60] if answer else ""
-        return not answer.startswith("否"), answer or "（检查模型没回答）"
+            return False, f"UNCHECKED: {type(error).__name__}: {str(error)[:120]}"
+        return ok, "ok" if ok else f"NO: {issues or 'no reason given'}"
 
     async def instinct(self, key) -> str:
         """The owner's first reaction, as a note for the planner ("" when the model can't be asked).

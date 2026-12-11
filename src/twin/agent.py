@@ -103,22 +103,19 @@ VOICE = """把 draft 里要发的话改写成主人本人会怎么打。只改�
 照 samples（主人真发过的消息，优先是发给这个人的）：每条的长度、怎么断成几条、标点（基本不用句号，常留一个“（”）、口头禅、
 称呼（style.address 是“您”就用您）。samples 里没出现过的语气词（比如“诶”“呀”“呢”“哈”）别加；别比 samples 更完整、更会解释；qwq、好耶、呜呜、嘿嘿这类卖萌的词和语气要保留，别改冷、别改成顶回去的口气。
 只输出 JSON：{"lines": ["…", "…"]}，条数不超过 limit。"""
-CAT_REVIEW = """检查的是猫娘角色扮演的草稿。保持它在戏里，把对方的动作接下去，留住贴合语境的小动作和喵声。
-roleplay=true 时，如果草稿只剩平淡应付、跑回值班话题、照抄对方给的台词，或冒出“这样总行了吧”，改成一句角色里的自然反应。
-不要把它润回主人的普通口吻。括号里的拟态动作是演戏，可以保留。认真提问时要保留有用答案及来源。
-检查引用和说话人，避免透露其他会话私事，不编实际经历或承诺，不冒充本人。最多两条。
-只输出 JSON：{"verdict":"send"} 或 {"verdict":"edit","lines":["…"]} 或 {"verdict":"drop","why":"一句话"}。"""
-REVIEW = """你在替主人把关。核对草稿（draft）是否答对最后明确的问题，尤其是引用对象、说话人和事实出处。
-同一意思说过一遍就不重复。可以留一条自然短句；删掉空泛起手、重复否认、责怪对方和无出处的第一人称经历。逐条核对：
-1. 隐私：有没有把别的聊天里别人的私事、原话、名字带给这个人？looked_up 里 mind（脑子里记着的别的聊天）、read_chat、search_messages、
-   other_chat、memory 来的别人的事只能当背景帮你理解（比如有人不舒服、跟主人表白、吵架、钱的事），
-   除非是公开的事或主人显然会主动说的，否则不能透露、暗示或转述。
-2. 真实：有没有编造主人没经历过的事、没做过的承诺？事实类内容以 looked_up / finding 里查到的原文为准：
-   对新进展要核对名称、作者、时间和出处。保留候选结果与正式结论的区别。当前证据不足时用有分寸的说法。新来源能推翻旧的 agent 发言，允许直接承认前面看岔了。别人明确问了问题时优先 edit 给一条有依据的回复，实在缺材料就说现在确认了什么、哪一块还没确认。
-3. 像不像主人：不冷冰冰、不抬杠不顶回去、不像客服、不说教；卖萌撒娇是主人的风格，别删。主人日常会在句尾带个“喵”（好喵、懂得喵），偶尔带就对，别删；但不能条条都喵。检查长度和语气是否符合对话。
-4. 合不合适：对方是谁、什么关系、现在聊到哪，这话发出去会不会真的伤人、泄露隐私或让主人难堪。朋友间的擦边、黄腔不用因为“正经”删掉。
-都没问题就发；能改好就改（保持主人语气、同样的条数上限）；不该发就不发。
-只输出 JSON：{"verdict":"send"} 或 {"verdict":"edit","lines":["…"]} 或 {"verdict":"drop","why":"一句话"}。"""
+CAT_REVIEW = """You check a draft in a catgirl role-play. Keep it in character: carry on from the other person's action, keep the small actions and meows that fit the moment.
+When roleplay=true and the draft has gone flat and perfunctory, drifted back to on-duty topics, copied lines the other person fed it, or says something like "这样总行了吧", edit it into one natural in-character reaction.
+Do not polish it back into the owner's normal voice. Bracketed pretend actions are acting and may stay. For a sincere question keep the useful answer and its source.
+Check quotes and who said what; reveal nothing private from other chats; invent no real experiences or promises; do not pose as the real person. At most two lines.
+Give the result with the `review` tool: send, edit (with the new lines, in the draft's own Chinese voice), or drop (with why, in English)."""
+REVIEW = """You guard what goes out on the owner's behalf. Check whether the draft answers the last clear question correctly, especially who is quoted, who said what, and where facts come from.
+Do not repeat what was already said once. One natural short line is fine; cut empty openers, repeated denials, blaming the other person, and first-person experiences with no source. Go through each:
+1. Privacy: does it carry other people's private matters, words, or names from other chats to this person? Things about others from looked_up (mind = other chats in memory, read_chat, search_messages, other_chat, memory) are background for understanding only (someone is unwell, confessed to the owner, a fight, money); unless public or something the owner would obviously say, never reveal, hint at, or pass them on.
+2. Truth: does it invent things the owner never experienced or promises never made? Facts follow the original text in looked_up / finding: for new developments check names, authors, dates, sources. Keep candidate results apart from settled conclusions. With thin evidence use measured wording. A new source may overturn an earlier agent line; it is fine to admit having misread. When someone asked a clear question, prefer edit to one grounded reply; if material is missing, say what is confirmed and what is not yet.
+3. Sounds like the owner: not cold, not contrarian or talking back, not customer service, not preachy; acting cute is the owner's style, keep it. The owner often ends a sentence with "喵" (好喵、懂得喵): occasional is right, keep it, but not on every line. Check length and tone against the conversation.
+4. Appropriate: who the other person is, the relationship, where the talk is now; would this really hurt someone, leak something private, or embarrass the owner? Edgy jokes between friends need not be cut for being "improper".
+All fine: send. Fixable: edit (in the owner's voice, same line limit, lines in Chinese as the owner writes). Should not go out: drop.
+Give the result with the `review` tool; why and issues in English even though the material is Chinese."""
 REFLECT = """你在整理主人和某个聊天对象之间的关系记忆，供以后替主人回消息时参考。
 只根据给出的聊天记录（owner 是主人），用中文写不超过 220 字的要点，分行：
 称呼（主人怎么叫对方、对方怎么叫主人）、亲疏和语气（比如互损/客气/撒娇/工作口吻）、主人对这个人特有的说话习惯和口头禅、
@@ -881,10 +878,10 @@ class Agent:
         try:
             system = CAT_REVIEW if scene.data.get("cat_mode") else REVIEW
             if lenient:
-                system += "\n这是主动发起的消息，发不发已经想好了：只有隐私或编造有问题才 drop，其他情况就 send 或 edit。"
-            raw = await asyncio.wait_for(self.llm.complete(system, json.dumps(prompt, ensure_ascii=False)), 6 if scene.key[0] == "wechat" else 40)
-            clean = STRAY_TAG.sub("", raw.strip()).removeprefix("```json").removesuffix("```").strip()
-            verdict = json.loads(clean[clean.find("{"):clean.rfind("}") + 1])
+                system += ("\nThis is a message I start myself, and whether to send it is already decided: drop only "
+                           "for a privacy leak or something made up; otherwise send or edit.")
+            verdict = await self._review_call(system, json.dumps(prompt, ensure_ascii=False),
+                                              6 if scene.key[0] == "wechat" else 40)
             if not isinstance(verdict, dict) or verdict.get("verdict") not in {"send", "edit", "drop"}:
                 raise ValueError("invalid review verdict")
         except Exception as error:
@@ -907,6 +904,39 @@ class Agent:
             return []
         self._trace(scene, "self_review", {"verdict": "send"})
         return lines
+
+    REVIEW_TOOL = [{"type": "function", "function": {
+        "name": "review", "description": "The result of checking the draft.",
+        "parameters": {"type": "object", "properties": {
+            "issues": {"type": "string", "description": "First: what, if anything, is wrong with the draft, in a few "
+                                                        "English words. Empty if nothing."},
+            "verdict": {"type": "string", "enum": ["send", "edit", "drop"]},
+            "lines": {"type": "array", "items": {"type": "string"},
+                      "description": "edit only: the lines to send instead, in the owner's own Chinese voice"},
+            "why": {"type": "string", "description": "drop only: why, in English"}},
+            "required": ["issues", "verdict"]}}}]
+
+    async def _review_call(self, system: str, material: str, timeout: float) -> dict:
+        """The review through a tool (structured; issues named before the verdict); a backend
+        without tools, or a text answer, is read as the JSON it used to be."""
+        from .llm.judge import TOOL_TAIL
+        from .llm.usage import doing
+        system += TOOL_TAIL.replace("`verdict`", "`review`")
+        with doing("check: review draft before sending"):
+            if hasattr(self.llm, "chat"):
+                message = await asyncio.wait_for(self.llm.chat(
+                    [{"role": "system", "content": system}, {"role": "user", "content": material}], self.REVIEW_TOOL),
+                    timeout)
+                for call in message.get("tool_calls") or []:
+                    if call["function"].get("name") == "review":
+                        return json.loads(call["function"].get("arguments") or "{}")
+                raw = message.get("content") or ""
+            else:
+                raw = await asyncio.wait_for(self.llm.complete(
+                    system + '\nNo tools here: output only JSON {"verdict": "send"} or {"verdict": "edit", "lines": [...]} '
+                             'or {"verdict": "drop", "why": "..."}.', material), timeout)
+        clean = STRAY_TAG.sub("", raw.strip()).removeprefix("```json").removesuffix("```").strip()
+        return json.loads(clean[clean.find("{"):clean.rfind("}") + 1])
 
     # -- relationship memory ----------------------------------------------
     def needs_reflection(self, key: tuple[str, str], every: int = 25) -> bool:

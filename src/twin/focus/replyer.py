@@ -21,6 +21,8 @@ from ..smileys import annotate
 from ..llm.base import LLMError
 from . import prompts
 
+from ..llm.usage import doing
+
 log = logging.getLogger(__name__)
 
 ACT_GUIDE = {
@@ -329,8 +331,18 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
         system += "\n\n" + CHAT_RULES
     if examples_block:
         system += "\n\n" + examples_block
-    vision: dict = {}
     llm = getattr(loop, "writer", None) or loop.llm
+    with doing("写回复" + ("（猫娘）" if cat else "") + ("（被打断，改写）" if interrupted else "")):
+        raw, vision = await _write(llm, system, text, images)
+    return raw, {"system": system, "prompt": text, "raw": raw, "examples": len(examples), "cat_mode": cat,
+                 "speech": speech, "act": act, "vision": vision,
+                 "interrupted": [m.render(120) for m in interrupted or []],
+                 "draft_before": draft or [],
+                 "usage": getattr(llm, "last_usage", {}), "writer": getattr(llm, "last_used", "") or getattr(llm, "name", "")}
+
+
+async def _write(llm, system: str, text: str, images) -> tuple[str, dict]:
+    vision: dict = {}
     if images and hasattr(llm, "complete_with_images"):
         vision = {"attachments": [label for label, _ in images]}
         try:
@@ -341,8 +353,4 @@ async def write(loop, key, *, analyze: str, style: str, target: str = "",
             raw = await llm.complete(system, text)
     else:
         raw = await llm.complete(system, text)
-    return raw, {"system": system, "prompt": text, "raw": raw, "examples": len(examples), "cat_mode": cat,
-                 "speech": speech, "act": act, "vision": vision,
-                 "interrupted": [m.render(120) for m in interrupted or []],
-                 "draft_before": draft or [],
-                 "usage": getattr(llm, "last_usage", {}), "writer": getattr(llm, "last_used", "") or getattr(llm, "name", "")}
+    return raw, vision

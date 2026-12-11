@@ -36,6 +36,8 @@ from .context import ChatIds, MindContext
 from .debounce import Debouncer
 from .tools import Toolbox
 
+from ..llm.usage import doing
+
 log = logging.getLogger(__name__)
 MAX_ROUNDS = 8
 MAIN = ("focus", "main")
@@ -96,6 +98,10 @@ class FocusLoop:
         # The mouth can be a different model from the mind: [llm] writer_backend.
         self.writer = MeteredLLM(None, self.store, kind="writer")
         self.reload_models()
+        # Every model call shows up in the console's main-loop timeline: who answered, what for, raw.
+        for meter in (self.llm, self.writer, getattr(hub.agent, "llm", None)):
+            if isinstance(meter, MeteredLLM):
+                meter.sink = lambda record: self.event("model", record)
         self.ids = ChatIds(self.store)
         self.mind = MindContext(self.store, self.ids)
         from .memory import Memory
@@ -1000,7 +1006,8 @@ class FocusLoop:
                                        "images": sum(1 for part in image_parts if part.get("type") == "image_url")})
                 started = time.time()
                 try:
-                    message = await self.llm.chat(request, tools)
+                    with doing(f"想（第 {round_no + 1} 轮）"):
+                        message = await self.llm.chat(request, tools)
                 except LLMError as error:
                     if not image_parts:
                         raise
@@ -1010,7 +1017,8 @@ class FocusLoop:
                     self.event("vision_fallback", {"error": str(error)[:200]})
                     image_parts = []
                     request = self.mind.wire(self.system(), self.people(key), tail)
-                    message = await self.llm.chat(request, tools)
+                    with doing(f"想（第 {round_no + 1} 轮，图片改文字重试）"):
+                        message = await self.llm.chat(request, tools)
                 calls = message.get("tool_calls") or []
                 self.mind.add_step(message)
                 self.store.trace(self.turn_id, MAIN, "planner_response", {

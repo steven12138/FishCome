@@ -12,7 +12,7 @@ const LABEL: Record<string, string> = {
 	'focus.wait': '等待', 'focus.wait_end': '等待结束', 'focus.joined': '新消息并入', 'focus.fold': '记忆折叠',
 	'focus.interrupted': '被打断改写', 'focus.restored': '重启后放回', 'focus.leisure': '空闲想看看',
 	'focus.intention_due': '打算到点', 'focus.cat_mode': '猫娘模式', 'focus.feel': '心情/好感', 'focus.listen': '群里旁听',
-	'focus.error': '出错', message: '消息', send: '发送', send_stale: '复查拦下', send_blocked: '拒绝发送', tool: '工具'
+	'focus.error': '出错', 'focus.model': '模型', message: '消息', send: '发送', send_stale: '复查拦下', send_blocked: '拒绝发送', tool: '工具'
 };
 const TONE: Record<string, string> = {
 	'focus.notice': 'text-sky-600 dark:text-sky-400',
@@ -23,8 +23,26 @@ const TONE: Record<string, string> = {
 	'focus.reply': 'text-emerald-600 dark:text-emerald-400',
 	'focus.image': 'text-emerald-600 dark:text-emerald-400',
 	'focus.wait': 'text-base-500',
-	'focus.error': 'text-red-600 dark:text-red-400'
+	'focus.error': 'text-red-600 dark:text-red-400',
+	'focus.model': 'text-teal-600 dark:text-teal-400'
 };
+// Who a model call was: the role it played (its chain in the console's model settings).
+const ROLE: Record<string, string> = { focus: '主循环', writer: '写回复', agent: '后台', gem: '微调' };
+const num = (n: any) => (typeof n === 'number' ? (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : '—');
+const ROLE_TONE: Record<string, string> = {
+	focus: 'text-teal-600 dark:text-teal-400', writer: 'text-pink-600 dark:text-pink-400',
+	agent: 'text-slate-500 dark:text-slate-400', gem: 'text-fuchsia-600 dark:text-fuchsia-400'
+};
+// "codex_http:gpt-6-luna" → "gpt-6-luna"; "gem-e4b-twin-v2-Q8_0.gguf" → "gem v2 Q8_0"
+const shortModel = (m: string) => {
+	const s = String(m || '?');
+	const gem = s.match(/twin-(v\d+)-([^.]+)\.gguf$/);
+	return gem ? `gem ${gem[1]} ${gem[2]}` : s.includes(':') ? s.split(':').slice(1).join(':') : s;
+};
+const label = (e: Ev) =>
+	e.type === 'focus.model' ? `${ROLE[e.payload?.role] ?? e.payload?.role ?? '模型'}·${shortModel(e.payload?.model)}` : LABEL[e.type] ?? e.type;
+const tone = (e: Ev) => (e.type === 'focus.model' ? ROLE_TONE[e.payload?.role] ?? TONE['focus.model'] : TONE[e.type] ?? 'text-base-600 dark:text-base-300');
+const firstLine = (t: string) => (t || '').replace(/\s+/g, ' ').trim().slice(0, 90);
 const MODULES: [string, string][] = [
 	['identity', '设定（固定）'], ['people', '人物'], ['recalled', '想起来的事'], ['facts', '查到/知道的'],
 	['summary', '较早的事（摘要）'], ['episodes', '之前发生了什么'], ['screen', '屏幕（打开的聊天）'],
@@ -70,11 +88,48 @@ const summary = (e: Ev): string => {
 			return `想接一句但话不是冲我来的（${p.why_me || '没说和我有啥关系'}），没发`;
 		case 'focus.error':
 			return p.error;
+		case 'focus.model': {
+			const u = p.usage ?? {};
+			const tokens = u.prompt_tokens != null ? ` · 入 ${num(u.prompt_tokens)}${u.cached_tokens ? `（缓存 ${num(u.cached_tokens)}）` : ''} 出 ${num(u.completion_tokens)}` : ` · ${num(p.input_chars)} 字`;
+			const head = `${p.purpose || '（没说做什么）'} · ${p.seconds}s${tokens}${p.images ? ` · 图 ${p.images}` : ''}`;
+			if (p.error) return `${head} → 出错：${p.error}`;
+			const out = p.role === 'gem'
+				? (p.skip ? '[不回]' : (p.lines ?? []).join(' / ') || '（没用上）') + (p.check ? ` · 检查：${p.check}` : '') + (p.tries > 1 ? ` · 写了 ${p.tries} 次` : '')
+				: p.tool_calls?.length ? `${firstLine(p.output) ? firstLine(p.output) + ' ' : ''}→ ${p.tool_calls.map((c: any) => c.name).join(', ')}` : firstLine(p.output);
+			return `${head} → ${out}`;
+		}
 		default:
 			return JSON.stringify(p).slice(0, 200);
 	}
 };
 const pretty = (v: any) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+
+function Block({ title, text }: { title: string; text?: string }) {
+	if (!text) return null;
+	return (
+		<div className="mb-1.5">
+			<div className="text-[11px] font-semibold text-base-500">{title}</div>
+			<pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-base-50 p-2 dark:bg-base-850">{text}</pre>
+		</div>
+	);
+}
+
+// One model call opened up: what came back raw (and its reasoning), then what it was given.
+function ModelDetail({ p }: { p: any }) {
+	return (
+		<div className="mb-2 ml-4 border-l-2 border-teal-500/40 pl-2">
+			{p.error && <Block title="出错" text={p.error} />}
+			{!!p.fallback_errors?.length && <Block title="前面的模型没答上（换了下一个）" text={p.fallback_errors.join('\n')} />}
+			<Block title="原样输出" text={p.output} />
+			{!!p.tool_calls?.length && <Block title="调用的工具" text={p.tool_calls.map((c: any) => `${c.name}(${c.args})`).join('\n\n')} />}
+			<Block title="推理过程（reasoning）" text={p.reasoning} />
+			{p.check && <Block title="检查" text={p.check} />}
+			{!!p.rejected?.length && <Block title="没用上的稿子" text={p.rejected.map((r: any) => `${r.raw}\n  ↳ ${r.check || '—'}`).join('\n\n')} />}
+			<Block title={p.role === 'focus' ? '给它的最后一条（完整上下文见右边）' : '给它的输入'} text={p.input} />
+			<Block title="system" text={p.system} />
+		</div>
+	);
+}
 
 export default function LoopPanel() {
 	const [events, setEvents] = useState<Ev[]>([]);
@@ -83,6 +138,7 @@ export default function LoopPanel() {
 	const [error, setError] = useState('');
 	const [paused, setPaused] = useState(false);
 	const [filter, setFilter] = useState('');
+	const [modelsOnly, setModelsOnly] = useState(false);
 	const [open, setOpen] = useState<Record<string, boolean>>({ screen: true, scratch: true, tail: false, identity: false });
 	const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
@@ -106,6 +162,7 @@ export default function LoopPanel() {
 	);
 
 	const shown = events
+		.filter((e) => !modelsOnly || e.type === 'focus.model')
 		.filter((e) => !filter || e.type.includes(filter) || JSON.stringify(e.payload).includes(filter))
 		.slice()
 		.reverse();
@@ -139,6 +196,13 @@ export default function LoopPanel() {
 						<div className="text-xs text-amber-600">主循环没开（[agent] loop = "focus"）</div>
 					) : null}
 					<div className="flex-1" />
+					<button
+						className={`rounded-lg px-2 py-1 text-xs ${modelsOnly ? 'bg-teal-600 text-white' : 'hover:bg-base-50 dark:hover:bg-base-850'}`}
+						onClick={() => setModelsOnly(!modelsOnly)}
+						title="只看模型调用：哪个模型、在做什么、用了多久、原样输出"
+					>
+						只看模型
+					</button>
 					<input
 						value={filter}
 						onChange={(e) => setFilter(e.currentTarget.value)}
@@ -165,10 +229,15 @@ export default function LoopPanel() {
 									onClick={() => setExpanded((x) => ({ ...x, [e.seq]: !x[e.seq] }))}
 								>
 									<span className="text-base-400">{clock(e.ts)}</span>
-									<span className={`ml-1 font-semibold ${TONE[e.type] ?? 'text-base-600 dark:text-base-300'}`}>{LABEL[e.type] ?? e.type}</span>
+									<span className={`ml-1 font-semibold ${tone(e)}`}>{label(e)}</span>
 									<span className="ml-1 whitespace-pre-wrap break-all">{summary(e)}</span>
 								</button>
-								{expanded[e.seq] && <pre className="mb-1 max-h-80 overflow-auto rounded-lg bg-base-50 p-2 dark:bg-base-850">{pretty(e.payload)}</pre>}
+								{expanded[e.seq] &&
+									(e.type === 'focus.model' ? (
+										<ModelDetail p={e.payload} />
+									) : (
+										<pre className="mb-1 max-h-80 overflow-auto rounded-lg bg-base-50 p-2 dark:bg-base-850">{pretty(e.payload)}</pre>
+									))}
 							</div>
 						))
 					) : (

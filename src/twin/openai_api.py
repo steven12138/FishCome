@@ -1231,6 +1231,8 @@ class Bridge:
             meter.llm, meter.name = llm, getattr(llm, "name", "llm")
         else:
             self.hub.agent.llm = MeteredLLM(llm, self.store, kind="agent")
+            if loop := getattr(self.hub, "focus", None):
+                self.hub.agent.llm.sink = lambda record: loop.event("model", record)
 
     def update_settings(self, updates: dict) -> settings.Applied:
         """Validate, save to config.toml, then apply to the running agent."""

@@ -572,7 +572,9 @@ class Toolbox:
             return {**full, "content": full["text"][:6000]}
         prompt = json.dumps({"想找什么": goal, "网址": full["url"], "标题": full["title"],
                              "网页全文": full["text"][:30000]}, ensure_ascii=False)
-        content = await self.loop.llm.complete(self.EXTRACT, prompt)
+        from ..llm.usage import doing
+        with doing(f"从网页里找：{goal[:30]}"):
+            content = await self.loop.llm.complete(self.EXTRACT, prompt)
         return {"url": full["url"], "title": full["title"], "goal": goal, "content": content.strip()[:4000],
                 "page_chars": len(full["text"])}
 

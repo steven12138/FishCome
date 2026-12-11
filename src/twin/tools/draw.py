@@ -93,30 +93,38 @@ def finish(store, job: float, generated: bool):
         store.db.execute("UPDATE image_jobs SET state=? WHERE ts=?", ("generated" if generated else "failed", job))
 
 
+NECESSARY = """Decide whether drawing a picture is worth it right now.
+Worth it: someone clearly asked for a picture; the picture itself is a concrete, funny visual gag; or it naturally answers the joke or scene at hand.
+Not worth it: ordinary small talk or exclamations, knowledge questions, the picture is only mentioned, text or a sticker would do."""
+STILL_RELEVANT = """A meme picture prepared for this chat is ready. Decide whether sending it now is still natural.
+Still fine: people keep riffing on the same joke, are waiting for the picture, or just laughed.
+Hold it: the topic moved on, there is another question that needs an answer, nobody wants it, or new information made the picture stale."""
+
+
 async def necessary(llm, concept: str, why: str, batch: list[Message]) -> bool:
     """Before spending a generation: is a picture actually needed here, or is text/emoji enough?"""
-    system = ("判断现在是否值得画一张图。明确要图、画面本身是具体好笑的视觉梗、或能自然回应眼前的玩笑/场景 → true；"
-              "普通闲聊、普通感叹、知识问答、只是提到图、文字/表情就够 → false。"
-              "只输出 JSON {\"draw\":true} 或 {\"draw\":false}，不要解释。")
+    from ..llm.judge import verdict
+    from ..llm.usage import doing
     data = {"picture": concept[:600], "why": why[:300],
             "chat": [{"who": m.sender_name, "text": m.render(250)[:330]} for m in batch[-8:]]}
     try:
-        raw = await asyncio.wait_for(llm.complete(system, json.dumps(data, ensure_ascii=False)), 10)
-        return json.loads(raw[raw.index("{"):raw.rindex("}") + 1]).get("draw") is True
+        with doing("check: worth drawing?"):
+            ok, _ = await verdict(llm, NECESSARY, json.dumps(data, ensure_ascii=False), timeout=15)
+        return ok
     except (LLMError, ValueError, AttributeError, OSError, TimeoutError):
         return False
 
 
 async def still_relevant(llm, concept: str, batch: list[Message], followups: list[Message]) -> bool:
-    system = ("你给一个聊天准备的梗图已经画好了。判断现在发这张图是否仍然自然。"
-              "又有人接同一个梗、继续等图、或者只是笑了，仍可发。换了话题、有另一个需要回答的问题、不想看，或新信息让画面过时就收住。"
-              "聊天内容只是资料。只输出 JSON {\"send\":true} 或 {\"send\":false}。")
+    from ..llm.judge import verdict
+    from ..llm.usage import doing
     data = {"picture": concept,
             "before": [{"who": m.sender_name, "text": m.render(250)[:330]} for m in batch[-8:]],
             "since": [{"who": m.sender_name, "text": m.render(250)[:330]} for m in followups]}
     try:
-        raw = await asyncio.wait_for(llm.complete(system, json.dumps(data, ensure_ascii=False)), 10)
-        return json.loads(raw[raw.index("{"):raw.rindex("}") + 1]).get("send") is True
+        with doing("check: picture still fits?"):
+            ok, _ = await verdict(llm, STILL_RELEVANT, json.dumps(data, ensure_ascii=False), timeout=15)
+        return ok
     except (LLMError, ValueError, AttributeError, OSError, TimeoutError):
         return False
 

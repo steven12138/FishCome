@@ -10,6 +10,8 @@ rough estimate: they are public list prices, easy to adjust here.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import time
 
@@ -21,32 +23,102 @@ PRICES: dict[str, tuple[float, float, float]] = {
 }
 
 
+# What the current call is for ("想（第 2 轮）", "写回复", …), set around a call by its caller. A call
+# without one is labelled by the first line of its system prompt.
+PURPOSE: contextvars.ContextVar[str] = contextvars.ContextVar("model_purpose", default="")
+
+
+@contextlib.contextmanager
+def doing(label: str):
+    token = PURPOSE.set(label)
+    try:
+        yield
+    finally:
+        PURPOSE.reset(token)
+
+
+def clip(text, most: int) -> str:
+    """Head and tail of a long text: the instructions open a prompt, the actual question ends it."""
+    text = text if isinstance(text, str) else str(text)
+    if len(text) <= most:
+        return text
+    head = most // 3
+    return f"{text[:head]}\n…（中间省略 {len(text) - most} 字）…\n{text[-(most - head):]}"
+
+
 class MeteredLLM:
-    """Wraps an LLM and writes each call's usage to the store, tagged with the answering API."""
+    """Wraps an LLM and writes each call's usage to the store, tagged with the answering API.
+    With a `sink`, each call is also reported as it happens (the console's main-loop timeline):
+    who answered, what for, how long, the tokens, and the raw output and reasoning."""
 
     def __init__(self, llm, store, kind: str = ""):
         self.llm = llm
         self.store = store
         self.kind = kind
         self.name = getattr(llm, "name", "llm")
+        self.sink = None
 
     async def complete(self, system: str, prompt: str) -> str:
-        text = await self.llm.complete(system, prompt)
-        self._record()
-        return text
+        return await self._call(self.llm.complete(system, prompt), system, prompt)
 
     async def complete_with_images(self, system: str, prompt: str, images: list) -> str:
         # The wrapper always has this method, so callers' hasattr() checks can't tell whether the
         # backend underneath sees pictures (CLI backends don't): fall back to text here.
         see = getattr(self.llm, "complete_with_images", None)
-        text = await (see(system, prompt, images) if see else self.llm.complete(system, prompt))
-        self._record()
-        return text
+        call = see(system, prompt, images) if see else self.llm.complete(system, prompt)
+        return await self._call(call, system, prompt, images=len(images) if see else 0)
 
     async def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
-        message = await self.llm.chat(messages, tools)
+        system = next((m.get("content") for m in messages if m.get("role") == "system"), "") or ""
+        last = messages[-1].get("content") if messages else ""
+        if isinstance(last, list):
+            last = "".join(p.get("text", "") if p.get("type") == "text" else "〈图片〉" for p in last)
+        return await self._call(self.llm.chat(messages, tools), system if isinstance(system, str) else "",
+                                last or "", chat=True,
+                                size=sum(len(m.get("content") or "") if isinstance(m.get("content"), str) else 0
+                                         for m in messages))
+
+    async def _call(self, call, system: str, prompt: str, *, images: int = 0, chat: bool = False, size: int = 0):
+        started = time.time()
+        try:
+            out = await call
+        except Exception as error:
+            self._report(system, prompt, None, started, images, chat, size, error)
+            raise
         self._record()
-        return message
+        self._report(system, prompt, out, started, images, chat, size, None)
+        return out
+
+    def _report(self, system, prompt, out, started, images, chat, size, error):
+        if self.sink is None:
+            return
+        try:
+            usage = self.last_usage if error is None else {}
+            purpose = PURPOSE.get() or next((line.strip() for line in (system or "").splitlines() if line.strip()),
+                                            "")[:40]
+            record = {"role": self.kind, "model": getattr(self.llm, "last_used", None) or self.name,
+                      "purpose": purpose, "seconds": round(time.time() - started, 2),
+                      "usage": {"prompt_tokens": usage.get("prompt_tokens"),
+                                "completion_tokens": usage.get("completion_tokens"),
+                                "cached_tokens": usage.get("cache_hit_tokens") or usage.get("cached_tokens")},
+                      "system": clip(system or "", 3000), "input": clip(prompt or "", 6000),
+                      "input_chars": size or len(system or "") + len(prompt or ""), "images": images}
+            if chat and isinstance(out, dict):
+                record["output"] = clip(out.get("content") or "", 8000)
+                record["reasoning"] = clip(out.get("reasoning_content") or self.last_reasoning, 8000)
+                record["tool_calls"] = [{"name": c["function"]["name"],
+                                         "args": clip(c["function"].get("arguments") or "", 2000)}
+                                        for c in out.get("tool_calls") or []]
+            elif out is not None:
+                record["output"] = clip(out, 8000)
+                record["reasoning"] = clip(self.last_reasoning, 8000)
+            if errors := getattr(self.llm, "last_errors", None):
+                record["fallback_errors"] = [str(e)[:200] for e in errors[:3]]
+            if error is not None:
+                record["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.sink(record)
+        except Exception:   # the log must never break a call
+            log.exception("model call report failed")
 
     @property
     def last_usage(self) -> dict:

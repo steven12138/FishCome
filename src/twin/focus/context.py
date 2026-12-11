@@ -487,7 +487,9 @@ class MindContext:
         material = [f"{time.strftime('%m-%d %H:%M', time.localtime(e.ts))} 在「{e.chat}」：{e.text}" for e in old]
         prompt = json.dumps({"old_summary": self.state.summary, "material": material}, ensure_ascii=False)
         try:
-            raw = await llm.complete(prompts.COMPACTION, prompt)
+            from ..llm.usage import doing
+            with doing("把较早的经历折叠成摘要"):
+                raw = await llm.complete(prompts.COMPACTION, prompt)
             data = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
             if not isinstance(data, dict):
                 raise ValueError("summary is not an object")
