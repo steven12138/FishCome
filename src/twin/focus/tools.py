@@ -106,7 +106,7 @@ REPLY = _fn("reply", ("在当前打开的聊天里发言：你写局面和意图
     "mention": {"type": "array", "items": {"type": "string"}, "description": "可选，群聊：要真的 @ 的人（名字/群昵称）"},
     "chat_anlyze": {"type": "string", "description": "局面和事实，约 100–200 字：谁跟谁说、接哪句、查到的结论；不写成要说的话"},
     "other_intention": {"type": "string", "description": "对方想干什么"},
-    "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "办打算", "只是能接一句"],
+    "why_me": {"type": "string", "enum": ["叫我", "在说我", "该我说", "想聊这个", "办打算", "只是能接一句"],
                "description": "群聊必填：这事和我的关系（定义见「# 发言」）；只是能接一句=不发"},
     "todo": {"type": "integer", "description": "可选：在办“我的打算”里的哪件（编号），发出去即办了"},
     "self_intention": {"type": "string", "description": "我此刻想干什么、什么态度"},

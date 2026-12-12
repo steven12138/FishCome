@@ -1284,7 +1284,7 @@ class FocusLoop:
             # The writer is told which intention this line is for, and what I meant to bring.
             speech["errand"] = {"text": errand["text"], "material": errand.get("material") or ""}
             speech["opener"] = "1"
-        if (key[1].endswith("@chatroom") and why not in ("叫我", "在说我", "该我说") and not errand
+        if (key[1].endswith("@chatroom") and why not in ("叫我", "在说我", "该我说", "想聊这个") and not errand
                 and not proactive):
             # The model's own answer to "what has this got to do with me": in a group, a line that
             # isn't for me and that I'm only chiming in on stays unsaid, like a person scrolling past.
