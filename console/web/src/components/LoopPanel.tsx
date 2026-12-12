@@ -53,7 +53,7 @@ const summary = (e: Ev): string => {
 	const p = e.payload ?? {};
 	switch (e.type) {
 		case 'focus.notice':
-			return `「${p.title}」${p.who}: ${p.text}  ·  ${p.debounce}（${p.due_in}s 后看）`;
+			return `「${p.title}」${p.who}: ${p.text}  ·  ${p.debounce}（${p.due_in > 0 ? `${p.due_in}s 后看` : '马上看'}）`;
 		case 'focus.open':
 			return `「${p.title}」${p.messages} 条新消息${p.switched ? '（切换过来）' : ''}${p.waiting?.length ? ` · 还在等：${p.waiting.join('、')}` : ''}`;
 		case 'focus.planner':

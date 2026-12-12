@@ -44,6 +44,39 @@ def native_for(cfg: Config) -> WeChatNative:
     return WeChatNative(instance_for(cfg), state_file(cfg, "wechat-native"), cfg.agent.owner_name)
 
 
+# What WeChat takes as a picture when pasted, by actual content (not the file's suffix).
+_PASTEABLE = {"JPEG": ".jpg", "PNG": ".png", "GIF": ".gif"}
+
+
+def _picture_format(path: Path) -> str:
+    from PIL import Image
+    try:
+        with Image.open(path) as image:
+            return image.format or ""
+    except (OSError, ValueError):
+        return ""
+
+
+def _convert_picture(source: Path, stem: Path) -> Path:
+    """A still becomes PNG, an animation GIF; the converted copy is kept next to the others."""
+    from PIL import Image
+    try:
+        with Image.open(source) as image:
+            animated = getattr(image, "n_frames", 1) > 1
+            target = stem.with_suffix(".gif" if animated else ".png")
+            if not target.exists():
+                partial = target.with_name(target.name + ".part")
+                if animated:
+                    image.save(partial, format="GIF", save_all=True, loop=image.info.get("loop", 0),
+                               duration=image.info.get("duration", 100), disposal=2)
+                else:
+                    image.save(partial, format="PNG")
+                partial.replace(target)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"图片打不开，没法转成微信能发的格式：{source.name}（{error}）") from error
+    return target
+
+
 def to_event(row: NativeMessage, channel: str, owner: str, title: str, owner_name: str,
              sender_name: str | None = None, agent_ids: set[int] | None = None) -> Message:
     """A native row as a Twin message."""
@@ -467,9 +500,14 @@ class WeChat:
         outbox = self.native.storage.parent.parent / "twin-outbox"   # the instance's xwechat_files
         outbox.mkdir(parents=True, exist_ok=True)
         digest = hashlib.md5(source.read_bytes()).hexdigest()
-        staged = outbox / f"{digest}{source.suffix.lower() or '.jpg'}"
-        if not staged.exists():
-            shutil.copyfile(source, staged)
+        kind = _picture_format(source)
+        if kind in _PASTEABLE:
+            staged = outbox / f"{digest}{_PASTEABLE[kind]}"
+            if not staged.exists():
+                shutil.copyfile(source, staged)
+        else:
+            # WeChat only pastes jpg/png/gif as a picture; anything else (webp…) arrives as a file.
+            staged = await asyncio.to_thread(_convert_picture, source, outbox / digest)
         for _ in range(4):
             if not await self._owner_active():
                 break

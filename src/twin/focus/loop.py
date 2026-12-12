@@ -217,14 +217,17 @@ class FocusLoop:
         deb = self.debouncers.setdefault(m.key, Debouncer())
         direct = m.mentions_me or m.reply_to_me or not m.is_group
         watching = self.attending == m.key and time.time() < self.attending_until
-        reason = deb.observe(author=m.sender_id or m.sender_name, arrival=m.ts, now=time.time(),
+        # Debounce on when it reached us, not the message's own timestamp: a backlog synced late
+        # (hours-old ts) would otherwise open a batch already long overdue.
+        now = time.time()
+        reason = deb.observe(author=m.sender_id or m.sender_name, arrival=now, now=now,
                              is_bare_image=m.kind == "image" and not m.quote, is_pure_emoji=m.kind == "sticker",
                              at_me=direct, is_group=m.is_group, mode="fast" if watching else "natural")
         if watching:
             reason += "；我正看着这个聊天"
         self.event("notice", {"chat": list(m.key), "title": m.chat_title, "who": m.sender_name,
                               "text": m.render(80), "debounce": reason,
-                              "due_in": round((deb.deadline or 0) - time.time(), 2)})
+                              "due_in": round((deb.deadline or now) - now, 2)})
         if self.wait_until is not None and direct:
             self.finish_wait("有人找我")
         self.wake.set()
