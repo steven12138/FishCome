@@ -195,9 +195,9 @@ for round in range(MAX_ROUNDS=8 [+ 浏览步数，最多 +12]):
 
 ### 5.4 工具（`focus/tools.py`）
 
-常驻（`Toolbox.SHOWN`，每轮都一样，好让工具定义一直命中缓存）：`reply`、`wait`、`note_todo / done_todo / postpone_todo / cancel_todo`、`tell_owner`、`recall`、`chat_history`、`send_meme`、`browse_memes`、`discover_tools`，开启时加 `cat_mode`、`read_news`。
+常驻（`Toolbox.SHOWN`，每轮都一样，好让工具定义一直命中缓存）：`reply`、`wait`、`note_todo / update_todo`（打算）、`note_rule`（规矩）、`tell_owner`、`recall`、`chat_history`、`send_meme`、`browse_memes`、`discover_tools`，开启时加 `cat_mode`、`read_news`。
 
-按需打开（`discover_tools` 能力组，`CATALOG`）：`web`（搜索、读原文、浏览器操作）、`python`（沙盒执行）、`social`（`list_chats / open_chat / search_messages`，跨聊天）、`creative`（画图、收藏表情、发图到别的聊天）、`memory`（`note_knowledge / edit_memory / remember / feel`）。`pip_install / python_reset` 只在 python 报缺包时出现。不开聊天的 turn 自带 social；闲下来的 turn 和 `reply(research_query=…)` 之后自带 web。
+按需打开（`discover_tools` 能力组，`CATALOG`）：`web`（搜索、读原文、浏览器操作）、`python`（沙盒执行）、`social`（`list_chats / open_chat / search_messages`，跨聊天）、`creative`（画图、收藏表情、发图到别的聊天）、`memory`（`note_knowledge / remember / feel`）。`pip_install / python_reset` 只在 python 报缺包时出现。不开聊天的 turn 自带 social；闲下来的 turn 和 `reply(research_query=…)` 之后自带 web。
 
 每个调用先按工具自己的 schema 校验（必填、类型、枚举，`tools.check_args`；"3"→3 这类无害的会自动转），不过就把具体错误还给模型；模型输出被截断（`stop == "length"`）时这一步的工具调用一个都不执行。`reply` 的字段描述只说填什么，怎么填写在 system 的「# 发言」一节。
 

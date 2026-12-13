@@ -45,8 +45,8 @@ SCRATCH_BUDGET = 14000      # this session's thinking/tool results; over it, con
 AGENDA_SHOWN = 8            # intentions listed in every turn; the rest are counted
 PEOPLE_BUDGET = 1500        # people module
 CHAT_TOOLS = {"browse", "chat_history", "list_chats", "open_chat", "search_messages", "web_search", "web_lookup", "python",
-              "pip_install", "python_reset", "draw_meme", "send_meme", "browse_memes", "save_meme", "send_image", "note_todo", "done_todo", "postpone_todo",
-              "cancel_todo", "note_knowledge", "edit_memory", "remember", "feel", "cat_mode", "tell_owner", "recall",
+              "pip_install", "python_reset", "draw_meme", "send_meme", "browse_memes", "save_meme", "send_image", "note_todo", "update_todo",
+              "note_knowledge", "note_rule", "remember", "feel", "cat_mode", "tell_owner", "recall",
               "discover_tools", "read_news"}
 # A direct question need not end with "?": Chinese asks with 吗/呢/怎么/为什么… and often omits punctuation.
 
@@ -474,7 +474,7 @@ class FocusLoop:
             where = "自己的事"
         when = []
         if item["status"] == "stalled":
-            when.append(f"叫了 {item.get('attempts') or 0} 次都没做，做不做给个准话（postpone_todo / cancel_todo）")
+            when.append(f"叫了 {item.get('attempts') or 0} 次都没做，做不做给个准话（update_todo：postpone / cancel）")
         elif item["trigger"] == "time" and item.get("due_ts"):
             if item["due_ts"] <= now:
                 tries = item.get("attempts") or 0
@@ -764,7 +764,7 @@ class FocusLoop:
         if agreed := self.memory.rules_for(key, speakers):
             # Before the profiles of group members: these are commitments, not background.
             parts.insert(1 if parts and parts[0].startswith("【主人】") else 0,
-                         "和这里的人定下的规矩（照做；改了就用 edit_memory 更新）：" + "；".join(agreed))
+                         "和这里的人定下的规矩（照做；改了就用 note_rule 更新）：" + "；".join(agreed))
         if key[1].endswith("@chatroom"):
             seen = set()
             for m in reversed(self.store.recent(key, 30)):

@@ -208,7 +208,7 @@ FEEL = _fn("feel", (
     "chat": CHAT, "why": {"type": "string"}}, [])
 REMEMBER = _fn("remember", (
     "把以后要记得的事写进长期记忆。适用：跟别人说了关于自己的事（在干嘛、去哪、喜欢什么——以后别的聊天里说法要一致）、"
-    "发生了重要的事、学到一个以后有用的事实。答应别人要做的事用 note_todo，对某人定下的规矩用 edit_memory。"), {
+    "发生了重要的事、学到一个以后有用的事实。要去做的事用 note_todo，以后一直怎样的规矩用 note_rule。"), {
     "text": {"type": "string", "description": "第一人称一句话"},
     "kind": {"type": "string", "enum": ["self", "episode", "fact"],
              "description": "self=我说过的关于我自己的事；episode=发生的事；fact=事实"},
@@ -284,9 +284,9 @@ SAVE_MEME = _fn("save_meme", (
     ["msg_id"])
 
 NOTE_TODO = _fn("note_todo", (
-    "记一件你自己决定要在某个聊天里做的事（打算）：别人托你的、你答应的、你自己想去做的（包括刷到想分享给谁的东西）。"
+    "记一件要在某个聊天里去做的事（打算）：有一个具体动作，做完就能划掉。别人托你的、你答应的、你自己想去做的（包括刷到想分享给谁的东西）。"
     "写“我打算…”，不要复述对方原话。到点（due）会把你带到那个聊天，你在那边看了再做；不写 due 就一直在“我的打算”里，"
-    "合适时你自己去办。跟某人以后怎么说话的规矩用 edit_memory，不记在这里。"), {
+    "合适时你自己去办。没有办完那一刻的（以后一直怎样、说话的分寸、不做什么）是规矩，用 note_rule。"), {
     "text": {"type": "string", "description": "你自己的打算，一句话"},
     "chat": {"type": "string", "description": "在哪个聊天做：编号（c3）或名字（群名/备注/昵称）都行；不填=当前聊天，没打开聊天时不填=自己的事"},
     "kind": {"type": "string", "enum": ["once", "repeat", "when"],
@@ -297,9 +297,6 @@ NOTE_TODO = _fn("note_todo", (
     "condition": {"type": "string", "description": "when 用：一句话写条件（如“XY 来说话的时候”），你自己判断满没满足"},
     "material": {"type": "string", "description": "可选：要带过去的具体东西：读到的要点、链接、别人托付的要点"},
     "priority": {"type": "number", "description": "1–5，默认 3"}}, ["text"])
-DONE_TODO = _fn("done_todo", (
-    "不是靠说话完成的打算办完了（star 仓库、查完资料、画完图）时用；靠 reply 办的（填了 todo）发出去会自动记上。"
-    "反复做的打算会记一次、继续留着。"), {"id": {"type": "integer"}, "how": {"type": "string"}}, ["id"])
 NOTE_KNOWLEDGE = _fn("note_knowledge", (
     "把这次交流里值得以后复用的概念和来源记下来。"
     "familiarity：unknown / heard_of / partial / familiar / expert / misunderstood；写清你理解到哪、来源是谁、兴趣和把握。"
@@ -313,19 +310,22 @@ NOTE_KNOWLEDGE = _fn("note_knowledge", (
     "domain": {"type": "string", "description": "领域，可选"},
     "interest": {"type": "number", "description": "0–1，你对它有多感兴趣"},
     "confidence": {"type": "number", "description": "0–1，你对自己理解的把握"}}, ["topic"])
-POSTPONE_TODO = _fn("postpone_todo", "把一件打算推迟：过 seconds 秒再叫你去它的聊天（现在插不进去、时机不对时用）。",
-                    {"id": {"type": "integer"}, "seconds": {"type": "number"},
-                     "why": {"type": "string"}}, ["id", "seconds"])
-CANCEL_TODO = _fn("cancel_todo", "取消一件打算（不做了、已经不需要了）。",
-                  {"id": {"type": "integer"}, "why": {"type": "string"}}, ["id"])
+UPDATE_TODO = _fn("update_todo", (
+    "处理“我的打算”里的一件：done=办完了（只给不是靠说话完成的事：star 仓库、查完资料、画完图；靠 reply 填了 todo 的发出去会自动记上，"
+    "反复的记一次、继续留着）；postpone=现在插不进去、时机不对，过 seconds 秒再叫你；cancel=不做了、已经不需要了。"), {
+    "id": {"type": "integer", "description": "打算编号"},
+    "action": {"type": "string", "enum": ["done", "postpone", "cancel"]},
+    "seconds": {"type": "number", "description": "postpone 用：过多少秒再叫你，默认 600"},
+    "why": {"type": "string", "description": "可选：怎么办的 / 为什么推迟或不做"}}, ["id", "action"])
 TELL_OWNER = _fn("tell_owner", ("告诉主人本人：这事得他自己知道/处理（会弹通知）。\n"
                                 "适用：对方可能有危险、生病受伤、想不开；借钱转账要东西；认真的感情问题；要主人拍板的约定；对方生主人的气；"
                                 "只有主人本人能办的事。"), {
     "chat": CHAT, "reason": {"type": "string"}, "urgency": {"type": "string", "enum": ["low", "high"]}}, ["reason"])
-EDIT_MEMORY = _fn("edit_memory", (
-    "改自己的记忆块：和某个人/某个群定下的规矩，或自己的说话规矩。会一直带在身上，下次聊天照做。\n"
-    "适用：对方明确提要求且以后一直有效（“和我聊天不要加括号”“别叫我全名”），你答应了；对方收回了之前的要求。\n"
-    "不适用：一次性的事（用 note_todo）；玩笑；角色扮演/猫娘模式里的临时设定。"), {
+NOTE_RULE = _fn("note_rule", (
+    "记一条规矩：从今以后在某个聊天里、对某个人一直怎样，没有办完的那一刻。会一直带在身上，在那个聊天里每次都看得到、照做。\n"
+    "适用：对方提的、以后一直有效的要求（“和我聊天不要加括号”“别叫我全名”），你接受了；你自己决定的分寸（吸取的教训，比如“和ta聊天少接话”“这个群里不发这张表情”）；"
+    "对方收回了要求、或者你改主意了就 remove。\n"
+    "不适用：要去做的一件事（用 note_todo）；玩笑；角色扮演/猫娘模式里的临时设定。"), {
     "action": {"type": "string", "enum": ["add", "remove"]},
     "text": {"type": "string", "description": "规矩，第一人称一句话，如“和ta聊天不加括号动作描写”"},
     "scope": {"type": "string", "enum": ["person", "chat", "self"],
@@ -355,9 +355,9 @@ CATALOG: dict[str, dict] = {
                "words": "别的聊天 群 问问 帮我问 转告 告诉 那边 搜 找 消息 聊天记录"},
     "creative": {"tools": ["draw_meme", "save_meme", "send_image"], "about": "画梗图、收藏表情和群图、把图发到别的聊天",
                  "words": "画 图 梗图 表情包 p图 画面 表情 贴图 收藏 偷图 发图"},
-    "memory": {"tools": ["note_knowledge", "edit_memory", "remember", "feel"],
-               "about": "记下学到的知识、记对某人的规矩（称呼、别加括号）、记要紧的事、心情和对人的感觉变了",
-               "words": "记住 记下 规矩 以后 别再 称呼 知识 概念 学到 心情 感觉 生气 开心 要紧"},
+    "memory": {"tools": ["note_knowledge", "remember", "feel"],
+               "about": "记下学到的知识、记要紧的事和跟别人说过的关于自己的事、心情和对人的感觉变了",
+               "words": "记住 记下 知识 概念 学到 心情 感觉 生气 开心 要紧"},
 }
 # Deeper tools: loaded by a real signal (python reported a missing module / broken env).
 DEEP = {"python_env": ["pip_install", "python_reset"]}
@@ -400,12 +400,11 @@ class Toolbox:
     ALL = {f["function"]["name"]: f for f in [REPLY, WAIT, CHAT_HISTORY, LIST_CHATS, OPEN_CHAT, SEARCH, WEB_SEARCH,
                                                 WEB_LOOKUP, PYTHON, PIP, PY_RESET, DRAW, SEND_IMAGE, SEND_MEME, BROWSE_MEMES,
                                                 SAVE_MEME,
-                                                NOTE_TODO, DONE_TODO,
-                                                POSTPONE_TODO, CANCEL_TODO, NOTE_KNOWLEDGE, TELL_OWNER, RECALL,
-                                                EDIT_MEMORY, BROWSE, CAT_MODE, FEEL, REMEMBER, DISCOVER,
+                                                NOTE_TODO, UPDATE_TODO, NOTE_KNOWLEDGE, TELL_OWNER, RECALL,
+                                                NOTE_RULE, BROWSE, CAT_MODE, FEEL, REMEMBER, DISCOVER,
                                                 READ_NEWS]}
-    CORE = ["reply", "wait", "chat_history", "recall", "note_todo", "done_todo", "postpone_todo", "cancel_todo",
-            "note_knowledge", "edit_memory", "remember", "feel", "send_image", "tell_owner", "discover_tools"]
+    CORE = ["reply", "wait", "chat_history", "recall", "note_todo", "update_todo",
+            "note_knowledge", "note_rule", "remember", "feel", "send_image", "tell_owner", "discover_tools"]
 
     def allowed(self) -> set[str]:
         """Tool policy (what may run at all) — separate from what is currently shown."""
@@ -431,7 +430,7 @@ class Toolbox:
     # Shown in every request (pi: few tools, always the same ones). Everything else allowed sits
     # behind discover_tools in CATALOG groups. The set doesn't change between turns, so the tool
     # definitions stay a cached prefix; a group opened mid-turn is appended at the end.
-    SHOWN = ["reply", "wait", "note_todo", "done_todo", "postpone_todo", "cancel_todo", "tell_owner", "recall",
+    SHOWN = ["reply", "wait", "note_todo", "update_todo", "note_rule", "tell_owner", "recall",
              "chat_history", "send_meme", "browse_memes", "cat_mode", "read_news", "discover_tools"]
 
     def specs(self, all_tools: bool = False) -> list[dict]:
@@ -1065,7 +1064,7 @@ class Toolbox:
             memory.remember(kind, text, chat="自己", importance=importance)
         return {"result": "记住了", "kind": kind, "importance": importance}
 
-    async def edit_memory(self, action: str, text: str, scope: str = "person", chat: str = "", person: str = ""):
+    async def note_rule(self, action: str, text: str, scope: str = "person", chat: str = "", person: str = ""):
         memory = self.loop.memory
         key = self._key(chat)
         group = key[1].endswith("@chatroom")
@@ -1179,6 +1178,16 @@ class Toolbox:
             return when if when > now else when + 86400
         except (ValueError, OverflowError):
             return None
+
+    async def update_todo(self, id: int, action: str, seconds: float = 600, why: str = ""):
+        """One tool for an intention already on the list: done / postpone / cancel."""
+        if action == "done":
+            return await self.done_todo(id, why)
+        if action == "postpone":
+            return await self.postpone_todo(id, seconds, why)
+        if action == "cancel":
+            return await self.cancel_todo(id, why)
+        return {"error": "action 只能是 done / postpone / cancel"}
 
     async def postpone_todo(self, id: int, seconds: float = 600, why: str = ""):
         stream = self._stream()

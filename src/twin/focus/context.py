@@ -472,9 +472,11 @@ class MindContext:
             return f"画了图：{self._short(args.get('concept') or '', 50)}"
         if name == "note_todo":
             return f"记了打算：{self._short(args.get('text') or '', 80)}"
-        if name in ("done_todo", "postpone_todo", "cancel_todo"):
-            verb = {"done_todo": "办完了", "postpone_todo": "推迟了", "cancel_todo": "取消了"}[name]
+        if name == "update_todo":
+            verb = {"done": "办完了", "postpone": "推迟了", "cancel": "取消了"}.get(args.get("action"), "改了")
             return f"{verb}打算 #{args.get('id')}"
+        if name == "note_rule":
+            return f"{'删了' if args.get('action') == 'remove' else '记了'}规矩：{self._short(args.get('text') or '', 60)}"
         if name == "read_news":
             return f"看了频道帖子：{self._short(r.get('text') or '', 50)}"
         if name == "tell_owner":
