@@ -31,10 +31,23 @@ def check_args(spec: dict, args: dict) -> tuple[dict, str]:
     return _check_object(params, args, "")
 
 
+def _blank(value) -> bool:
+    """A slot filled only to say "nothing here": "", [], {} or an object of such."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(_blank(v) for v in value)
+    if isinstance(value, dict):
+        return all(_blank(v) for v in value.values())
+    return False
+
+
 def _check_object(schema: dict, value: dict, where: str) -> tuple[dict, str]:
     props = schema.get("properties") or {}
-    out = dict(value)
-    for name in schema.get("required") or []:
+    required = schema.get("required") or []
+    # models often fill every optional field with an empty default; an empty optional is an absent one
+    out = {k: v for k, v in value.items() if k in required or not _blank(v)}
+    for name in required:
         if out.get(name) in (None, ""):
             return out, f"缺少必填参数 {where}{name}"
     for name, sub in props.items():
