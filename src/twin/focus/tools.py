@@ -142,7 +142,8 @@ REPLY = _fn("reply", ("在当前打开的聊天里发言：你写局面和意图
     "reply_style": {"type": "string", "enum": ["简短表达", "正常回复", "长回复"], "description": "篇幅兜底；优先听 target_length"},
     "content": {"type": "string", "description": "可选：必须一字不差发出的东西（代码、运行结果、报错原文）"},
     "news_id": {"type": "integer", "description": "可选：整条转发频道帖文（read_news 的编号）"},
-    "promise": {"type": "object", "description": "可选：这句话里答应以后做、这一轮做不完的事，发出去即记成打算",
+    "promise": {"type": "object", "description": ("可选：这句话里对对方说出口、答应以后去做的一件具体的事（这一轮做不完），发出去即记成打算。"
+                                                  "没答应什么就整个不写；这句话的分寸、态度、不打算做什么写在 self_intention / stance"),
         "properties": {"text": {"type": "string"}, "chat": {"type": "string"},
                        "kind": {"type": "string", "enum": ["once", "repeat", "when"]},
                        "due": {"type": "string"}, "every": {"type": "string"}, "condition": {"type": "string"},
